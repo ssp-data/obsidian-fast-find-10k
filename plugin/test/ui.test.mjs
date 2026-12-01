@@ -145,14 +145,17 @@ test('guard shows lexical candidates at once while the embedding hangs, and appe
 	assert.deepEqual(shown, [['show', ['a.md']], ['update', ['a.md', 'b.md']]]);
 });
 
-test('guard creates when there are no candidates (a timed-out embedding yields none)', async () => {
+test('guard creates at once without a title/alias candidate, semantic neighbours or not', async () => {
 	const shown = [];
 	const ui = { current: () => true, show: () => shown.push('show'), update: () => shown.push('update'), create: () => shown.push('create') };
 	await runGuard([], Promise.resolve([]), ui);
 	assert.deepEqual(shown, ['create']);
 	shown.length = 0;
 	await runGuard([], Promise.resolve([{ path: 'b.md', title: 'B', note: '0.75' }]), ui);
-	assert.deepEqual(shown, ['show']);
+	assert.deepEqual(shown, ['create'], 'a semantic-only neighbour does not hold creation');
+	shown.length = 0;
+	await runGuard([], new Promise(() => {}), ui);
+	assert.deepEqual(shown, ['create'], 'no wait on the embedding');
 	shown.length = 0;
 	await runGuard([], Promise.resolve([]), { ...ui, current: () => false });
 	assert.deepEqual(shown, [], 'superseded: nothing happens');

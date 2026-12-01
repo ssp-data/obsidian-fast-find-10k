@@ -170,7 +170,8 @@ flowchart LR
 - The matrix is refreshed when the modal opens, at most once per 30 s, and only when the item
   count or a content hash changed (a fingerprint pass over the items, not a copy).
 - Lexical search never embeds anything. The query is embedded only for the semantic tier and
-  for the "already have a note like this?" guard before creating a note; a slow or stalled model
+  for the "already have a note like this?" guard before creating a note (which only shows when
+  a note with a matching title or alias exists); a slow or stalled model
   (over 1.5 s) counts as no vector.
 - Cosine similarity is a dot product in Rust over normalized vectors. The same matrix feeds two
   things with two thresholds: the similar-notes panel (note-to-note, floor 0.70 by default) and

@@ -14,6 +14,7 @@ import type { SmartConnectionsBridge } from '../smart-connections-bridge';
 import { applyContrast } from './contrast';
 import { Preview, queryTerms } from './preview';
 import { renderHelp } from './help';
+import { NamePromptModal } from './name-prompt';
 import { renderRow, renderTierLabel } from './results';
 import { type PanelItem, SimilarPanel } from './similar';
 
@@ -139,9 +140,10 @@ export async function semanticGuard(name: string, { settings, bridge, engine }: 
 	}
 }
 
-/** Create-guard flow: lexical candidates show at once and semantic ones are appended when they
- * arrive; without lexical ones it waits for the (time-bounded) semantic lookup, then shows or
- * creates. `current()` false (the user moved on) drops every step. */
+/** Create-guard flow: the guard only comes up when a note with a matching title or alias exists
+ * (lexical candidates); semantic neighbours are then appended when they arrive. With no lexical
+ * candidate the note is created at once, however close a semantic neighbour is (owner ruling
+ * 2026-12-01). `current()` false (the user moved on) drops every step. */
 export async function runGuard(
 	lexical: PanelItem[],
 	semantic: Promise<PanelItem[]>,
@@ -160,10 +162,8 @@ export async function runGuard(
 		});
 		return;
 	}
-	const sem = await semantic;
 	if (!ui.current()) return;
-	if (sem.length > 0) ui.show(sem);
-	else await ui.create();
+	await ui.create();
 }
 
 interface State {
@@ -188,6 +188,8 @@ export class FastFindModal extends Modal {
 	private pillFiles!: HTMLElement;
 	private pillLang!: HTMLElement;
 	private pillMatches: HTMLElement | null = null;
+	/** Mobile `+ new` pill; reads `create anyway` while the create guard is up. */
+	private pillNew: HTMLElement | null = null;
 	private resultsEl!: HTMLElement;
 	private rowEls: HTMLElement[] = [];
 	private lastTier = -1;
@@ -308,6 +310,11 @@ export class FastFindModal extends Modal {
 				pillPreview.toggleClass('is-active', this.state.previewOpen);
 			});
 			this.pillMatches = pillMatches;
+			// "+ new": Shift+Enter for phones (soft keyboards send no Shift with Enter). Creates a
+			// note named after the typed text (through the create guard); empty box asks for a name.
+			const pillNew = pills.createSpan({ cls: 'ff10k-pill ff10k-pill-new', text: '+ new', attr: { title: 'Create a note' } });
+			pillNew.addEventListener('click', () => this.createFromPill());
+			this.pillNew = pillNew;
 		}
 		this.statusEl = pills.createSpan({ cls: 'ff10k-status' });
 		this.pillAll.addEventListener('click', () => this.setMode('all'));
@@ -446,12 +453,20 @@ export class FastFindModal extends Modal {
 	}
 
 	private search(): void {
+		void this.runSearch();
+	}
+
+	/** One search and its paint; resolves once painted (or dropped as stale). */
+	private runSearch(): Promise<void> {
 		const query = this.inputEl.value;
 		this.state.query = query;
 		const id = ++this.seq;
 		const engine = this.plugin.engine;
-		if (!engine) return this.engineDead('disposed');
-		engine.search(query, this.state.mode, LIMIT, this.state.debug).then(
+		if (!engine) {
+			this.engineDead('disposed');
+			return Promise.resolve();
+		}
+		return engine.search(query, this.state.mode, LIMIT, this.state.debug).then(
 			(res) => {
 				if (this.closed || id !== this.seq || query !== this.inputEl.value) return;
 				const t0 = performance.now();
@@ -704,10 +719,21 @@ export class FastFindModal extends Modal {
 		this.inputEl.focus();
 		if (this.guard) {
 			this.guard = null;
+			this.setGuardMobile(false);
 			this.modalEl.toggleClass('ff10k-no-similar', !this.similarOn());
 			this.modalEl.toggleClass('ff10k-preview-hidden', !this.state.previewOpen);
 			this.schedulePaint();
 		}
+	}
+
+	/** Mobile only: while the create guard is up, the keyboard closes and the preview gives its
+	 * room to the "Already have?" list (both sat over it), and `+ new` reads `create anyway`. */
+	private setGuardMobile(on: boolean): void {
+		if (!Platform.isMobile) return;
+		this.modalEl.toggleClass('ff10k-guard', on);
+		this.pillNew?.setText(on ? 'create anyway' : '+ new');
+		this.pillNew?.toggleClass('is-confirm', on);
+		if (on) this.inputEl.blur();
 	}
 
 	/** Records the open for frecency (synchronously, so the `file-open` that follows is deduplicated). */
@@ -732,11 +758,11 @@ export class FastFindModal extends Modal {
 
 	/** Shift+Enter: the selected ghost's link target, else the query. With the guard on and
 	 * existing notes close to the name, shows them first ("Already have?"); else creates now. */
-	private async startCreate(where: OpenWhere): Promise<void> {
+	private async startCreate(where: OpenWhere, fromQuery = false): Promise<void> {
 		if (this.guard) return this.confirmCreate(where);
 		const hit = this.state.hits[this.state.selected];
 		const query = this.inputEl.value;
-		const ghost = hit?.isGhost ? hit.title : null;
+		const ghost = !fromQuery && hit?.isGhost ? hit.title : null;
 		const name = ghost === null ? sanitizeName(query) : (ghostNotePath(ghost)?.split('/').pop()?.slice(0, -'.md'.length) ?? '');
 		if (!name) {
 			new Notice(ghost === null ? 'Fast Find 10K: type a name to create a note' : `Fast Find 10K: cannot create a note for the link "${ghost}"`);
@@ -757,6 +783,7 @@ export class FastFindModal extends Modal {
 				this.guard = { name, ghost };
 				this.modalEl.removeClass('ff10k-preview-hidden');
 				this.modalEl.removeClass('ff10k-no-similar');
+				this.setGuardMobile(true);
 				this.similar.showGuard(items);
 				this.enterSimilar(this.plugin.settings.keymap, true);
 			},
@@ -766,6 +793,21 @@ export class FastFindModal extends Modal {
 			},
 			create: () => this.create(name, ghost, where),
 		});
+	}
+
+	/** Mobile `+ new` pill: the typed text is the name (never a selected ghost); with the box
+	 * empty, a prompt asks for one, which then fills the box so the create guard can run. */
+	private createFromPill(): void {
+		if (this.guard || this.inputEl.value.trim()) {
+			void this.startCreate('same', true);
+			return;
+		}
+		new NamePromptModal(this.app, (name) => {
+			if (this.closed) return;
+			this.inputEl.value = name;
+			// paint the results first: the guard's own lookup would make this search stale
+			void this.runSearch().then(() => this.startCreate('same', true));
+		}).open();
 	}
 
 	/** Existing notes whose title/alias matches `name` (tier 1, no ghosts). Null when a newer

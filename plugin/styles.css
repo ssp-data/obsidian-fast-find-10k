@@ -708,6 +708,29 @@ input.ff10k-invalid {
 	overflow-x: auto;
 }
 
+.ff10k-mobile .ff10k-pill-new {
+	color: var(--ff10k-accent);
+}
+
+.ff10k-mobile .ff10k-pill-new.is-confirm {
+	color: var(--ff10k-orange);
+	box-shadow: inset 0 0 0 1px var(--ff10k-orange);
+}
+
+/* create guard on mobile: the "Already have?" list takes the preview's place */
+.ff10k-mobile.ff10k-guard .ff10k-preview {
+	display: none;
+}
+
+.ff10k-mobile.ff10k-guard .ff10k-similar {
+	flex: 1 1 auto;
+	max-height: none;
+}
+
+.ff10k-name-input {
+	width: 100%;
+}
+
 .ff10k-mobile .ff10k-status {
 	margin-left: auto;
 }
