@@ -172,7 +172,7 @@ What this shows:
 
 | Tool | First index of the 17,780 files | Later starts |
 |---|---|---|
-| Native | none needed (Obsidian's own metadata cache) | instant |
+| Native | Obsidian's cache, multiple minutes initially, but then OK (Obsidian's own metadata cache) | slow on init, but fast after instant |
 | Omnisearch | minutes on a vault this size, then cached | from cache |
 | Fast Find 10K | about 2 s for a full rebuild on a desktop (`Rebuild index` reads every file again; the one run taken while native search was busy indexing reported 6–9 s engine time). The engine indexes in a worker, so a 100k-note vault is still seconds, not minutes | from the IndexedDB cache, only changed files re-read, about 2 s |
 | QMD | 37 s for the BM25 index. Embeddings are a separate background job: `qmd embed` ran a local model (embeddinggemma 300M) over every file, about an hour of wall time for the 17,780 files on this 24-core CPU without a GPU, in two passes because the first stopped with "LLM session expired" after 30 minutes. Resumable; afterwards only changed files are embedded | incremental |

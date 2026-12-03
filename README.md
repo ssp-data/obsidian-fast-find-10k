@@ -21,18 +21,17 @@ Also see longer Form [YT video](https://youtu.be/jyqBh0pn2Eo) (13 min).
 
 ## Origin Story
 
-I used Omnisearch for 5+ yearso, plus, and I ran into the 10k limitation of Obsidian. luckly Kepano, the CEO Obsidian [quickly solved](https://bsky.app/profile/stephango.com/post/3mvljvuhwks2p). The problem was that wikilinks starting with `[[` didn't show notes that existed in the vault. I knew it, sometimes they showed, sometimes they didn't, see the video [here]().
+I used Omnisearch for 5+ years, plus, and I ran into the 10k limitation of Obsidian. Luckily, Kepano, the CEO of Obsidian, [quickly solved](https://bsky.app/profile/stephango.com/post/3mvljvuhwks2p). The problem was that wikilinks starting with `[[` didn't show notes that existed in the vault. I knew it, sometimes they showed, sometimes they didn't, see the video [here]().
 
-But I also noticed, that Omnisearch sometimes I missed notes, or I had to know the title exactly. It was not as much fuzzy finding as i wanted, plus the configration between searching the title of file (I used quick switcher for taht) or h1-h3 headers, or if inside the body, wasn't that clear. Although, to their credit, you can speicify the weight of each in the settings.
+But I also noticed that with Omnisearch I sometimes missed notes, or I had to know the title exactly. It was not as much fuzzy finding as I wanted, plus the configuration between searching the title of a file (I used quick switcher for that) and h1-h3 headers, or if inside the body, wasn't that clear. However, to their credit, you can specify the weight of each in the settings.
 
-But I also started to use Smart Connection panel on the left, that helped me to find similar notes, as to make sure I don't create a note that already exists.
+But I also started to use the Smart Connection panel on the left, that helped me to find similar notes, so I can make sure I don't create a note that already exists.
 
-In this new plugin I created with Claude Code, i integrated Quick Seach, OMniseach and Smart Connections into one Plugin. If you have smart connections installed, we use the embeddings created for similary search. Plus the search is more fuzzy too, so if you type `toubleshoot`, missing the `r`, it will still find the troubleshoot note.
+In this new plugin I created with Claude Code, I integrated Quick Search, Omnisearch and Smart Connections into one Plugin. If you have smart connections installed, we use the embeddings created for similarity search. Plus the search is more fuzzy too, so if you type `toubleshoot`, missing the `r`, it will still find the troubleshoot note.
 
 It will nicely show the different titles, and h1-3 and body, plus you can toggle why they were found.
 
-And bottom right, there's similar notes to show and avoid creating an existing note twice, which is most important to [my obsidian workflow](https://www.ssp.sh/blog/obsidian-note-taking-workflow/), as i don't relay on folders, but all by seach. So if search does not work anymore, I will create 10 of the same notes over and over again, plus i might not find my notes, usually i remember when I create a note and want to find a spefific, but in case I forgot, then this plusign helps me too.
-
+And at the bottom right, there are similar notes to show and avoid creating an existing note twice, which is most important to [my Obsidian workflow](https://www.ssp.sh/blog/obsidian-note-taking-workflow/), as I don't rely on folders, but on search. So if search does not work anymore, I will create 10 of the same notes over and over again, plus I might not find my notes. Usually I remember when I create a note and want to find a specific one, but in case I forgot, then this plugin helps me too.
 
 > [!NOTE]
 > The name "Fast Find 10K" comes from finding fast notes, which is the key of this plugin and the 10k is a hint to my personal limitation I got from 10k above. It's not meant to stay like this, or not usable below 10k, it will work peferctly fine too for low files, but that's the reason why I created it, and hence the name.
