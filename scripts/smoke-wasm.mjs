@@ -19,7 +19,7 @@ assert.equal(e.doc_count(), 2);
 
 e.set_vectors(2, JSON.stringify(['a/Obsidian Troubleshooting.md', 'a/Obsidian Setup.md']), new Float32Array([1, 0, 0.9, 0.1]));
 assert.equal(e.has_vectors(), true);
-for (const json of [e.similar('a/Obsidian Troubleshooting.md', 5, 0), e.semantic(new Float32Array([1, 0]), 5, 0)]) {
+for (const json of [e.similar('a/Obsidian Troubleshooting.md', 5, 0), e.semantic(new Float32Array([1, 0]), 5, 0, false)]) {
   const arr = JSON.parse(json);
   assert.ok(Array.isArray(arr) && arr.length > 0, json);
   assert.equal(typeof arr[0].path, 'string');

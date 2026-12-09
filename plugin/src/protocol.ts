@@ -43,6 +43,8 @@ export interface SearchOptions {
 	limit: number;
 	nowSecs: number;
 	debug: boolean;
+	/** Only the notes of the engine's scope (`scope` request), when one is set. */
+	scoped?: boolean;
 }
 
 export interface HeadingHit {
@@ -142,9 +144,11 @@ export type Req =
 	| { t: 'remove'; paths: string[] }
 	| { t: 'clear' }
 	| { t: 'rename'; old: string; new: string }
-	| { t: 'search'; id: number; query: string; mode: Mode; limit: number; debug: boolean }
+	| { t: 'search'; id: number; query: string; mode: Mode; limit: number; debug: boolean; scoped?: boolean }
+	/** The notes scoped searches are limited to ("search inside a base"); null clears the scope. */
+	| { t: 'scope'; paths: string[] | null }
 	| { t: 'similar'; id: number; path: string; limit: number; minScore: number }
-	| { t: 'semantic'; id: number; vec: Float32Array; limit: number; minScore: number }
+	| { t: 'semantic'; id: number; vec: Float32Array; limit: number; minScore: number; scoped?: boolean }
 	| { t: 'ghosts'; ghosts: Ghost[] }
 	| { t: 'access'; entries: AccessEntry[] }
 	| { t: 'track'; path: string; now: number; query?: string }

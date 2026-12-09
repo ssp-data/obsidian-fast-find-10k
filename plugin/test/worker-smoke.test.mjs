@@ -82,6 +82,19 @@ test('worker bundle answers init, upsert, search, stale and errors', async () =>
 		await new Promise((r) => setTimeout(r, 250));
 		w.postMessage({ t: 'search', id: 8, query: 'warm', mode: 'all', limit: 10, debug: false });
 		assert.equal((await waitFor((m) => m.t === 'results' && m.id === 8)).res.hits[0].title, 'Warm Note');
+
+		// A scope limits scoped searches only ("search inside a base"); null clears it.
+		w.postMessage({ t: 'upsert', docs: [{ path: 'c/Other Note.md', mtime: 1, text: 'warm words' }] });
+		w.postMessage({ t: 'scope', paths: ['c/Other Note.md'] });
+		const titles = async (id, query, scoped) => {
+			w.postMessage({ t: 'search', id, query, mode: 'all', limit: 10, debug: false, ...(scoped ? { scoped } : {}) });
+			return (await waitFor((m) => m.t === 'results' && m.id === id)).res.hits.map((h) => h.title).sort();
+		};
+		assert.deepEqual(await titles(20, 'warm', true), ['Other Note']);
+		assert.deepEqual(await titles(21, '', true), ['Other Note'], 'empty query lists the scope');
+		assert.deepEqual(await titles(22, 'warm', false), ['Other Note', 'Warm Note'], 'unscoped search ignores the scope');
+		w.postMessage({ t: 'scope', paths: null });
+		assert.deepEqual(await titles(23, 'warm', true), ['Other Note', 'Warm Note'], 'cleared scope: the whole index');
 		assert.equal(replies.filter((m) => m.t === 'error').length, 1, 'only the bad ghosts message errored');
 	} finally {
 		await w.terminate();

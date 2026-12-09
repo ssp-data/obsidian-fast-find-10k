@@ -1,7 +1,7 @@
 //! Engine: thin facade over the index, the ranking config and the frecency/combo/ghost state.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,9 @@ pub struct Engine {
     /// `similar_count` per (path, with semantic neighbours), reused across keystrokes (a
     /// semantic count is a full matrix scan); cleared by every index or vector mutation.
     similar_counts: RefCell<HashMap<(String, bool), u32>>,
+    /// Note paths a scoped search is limited to (`SearchOptions::scoped`): the notes of the base
+    /// the user searches inside. Set and cleared by the UI; unscoped searches ignore it.
+    scope: Option<HashSet<String>>,
 }
 
 /// Most access timestamps kept per path.
@@ -135,6 +138,10 @@ impl Engine {
         self.similar_counts.get_mut().clear();
         let renamed = self.index.rename(old, new);
         if renamed && old != new {
+            if let Some(scope) = self.scope.as_mut().filter(|s| s.contains(old)) {
+                scope.remove(old);
+                scope.insert(new.to_string());
+            }
             if let Some(ts) = self.access.remove(old) {
                 self.access.insert(new.to_string(), ts);
             }
@@ -178,11 +185,28 @@ impl Engine {
         self.vectors.is_some()
     }
 
+    /// Limits scoped searches (`SearchOptions::scoped`, `semantic_scoped`) to these note paths.
+    /// Paths that are not indexed simply never match; an empty list matches nothing.
+    pub fn set_scope(&mut self, paths: Vec<String>) {
+        self.scope = Some(paths.into_iter().collect());
+    }
+
+    pub fn clear_scope(&mut self) {
+        self.scope = None;
+    }
+
     /// Top `limit` indexed notes by cosine to `query_vec` with `score >= min_score`. Empty
     /// without vectors or on a dimension mismatch.
     pub fn semantic(&self, query_vec: &[f32], limit: usize, min_score: f32) -> Vec<SemanticHit> {
+        self.semantic_scoped(query_vec, limit, min_score, false)
+    }
+
+    /// `semantic`, within the scope when `scoped` and one is set: the scope narrows the scan
+    /// itself, so the top `limit` are the scope's best, not the vault's best filtered afterwards.
+    pub fn semantic_scoped(&self, query_vec: &[f32], limit: usize, min_score: f32, scoped: bool) -> Vec<SemanticHit> {
         let Some(v) = &self.vectors else { return Vec::new() };
-        let found = v.scan(query_vec, min_score, |p| self.index.id_of(p).is_some());
+        let scope = self.scope.as_ref().filter(|_| scoped);
+        let found = v.scan(query_vec, min_score, |p| self.index.id_of(p).is_some() && scope.is_none_or(|s| s.contains(p)));
         top(found, limit)
             .into_iter()
             .filter_map(|(p, score)| {
@@ -240,7 +264,12 @@ impl Engine {
         #[cfg(not(target_arch = "wasm32"))]
         let start = std::time::Instant::now();
         let query = Query::parse(raw_query);
-        let extras = Extras { ghosts: Some(&self.ghosts), access: Some(&self.access), combos: Some(&self.combos) };
+        let extras = Extras {
+            ghosts: Some(&self.ghosts),
+            access: Some(&self.access),
+            combos: Some(&self.combos),
+            scope: self.scope.as_ref().filter(|_| opts.scoped),
+        };
         let ranked = rank(&self.index, &query, &self.config, opts, &extras);
         let (mut hits, candidates) = (ranked.hits, ranked.candidates);
         // Neighbour counts only for the first page hits; the recent list (tier 0) stays instant.
@@ -1404,5 +1433,76 @@ mod tests {
         assert_eq!(kinds("type:base type:canvas coffee"), ["Coffee Beans Base", "Coffee Map"]);
         assert_eq!(kinds("type:base"), ["Coffee Beans Base"]);
         assert_eq!(kinds("coffee").len(), 4);
+    }
+
+    fn scoped() -> SearchOptions {
+        SearchOptions { scoped: true, ..opts() }
+    }
+
+    #[test]
+    fn scope_limits_scoped_searches_only() {
+        let mut e = corpus();
+        e.set_scope(vec!["RW Pandas AI.md".into(), "Archive/Old AI.md".into(), "Not Indexed.md".into()]);
+        // unscoped searches (the create guard, other callers) still see the whole index
+        assert!(e.search("ai", &opts()).hits.len() > 2);
+        let mut t = titles(&e.search("ai", &scoped())).iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        t.sort();
+        assert_eq!(t, ["Old AI", "RW Pandas AI"]);
+        // body text of a member is found, body-less members and outsiders are not
+        assert_eq!(titles(&e.search("engineer", &scoped())), ["RW Pandas AI"]);
+        assert!(e.search("airflow", &scoped()).hits.is_empty());
+        // query filters still narrow inside the scope
+        assert_eq!(titles(&e.search("ai path:archive", &scoped())), ["Old AI"]);
+        e.clear_scope();
+        assert_eq!(e.search("airflow", &scoped()).hits.len(), 1);
+    }
+
+    #[test]
+    fn scope_applies_before_the_limit_and_the_partial_tier() {
+        let mut e = corpus();
+        e.set_scope(vec!["Archive/Old AI.md".into()]);
+        // seven notes match `ai` in the vault; the one in scope survives a limit of 1
+        let r = e.search("ai", &SearchOptions { limit: 1, ..scoped() });
+        assert_eq!(titles(&r), ["Old AI"]);
+        assert_eq!(r.candidates, 1);
+        // partial hits (tier 4) show "when few": few within the scope, however many outside it
+        let r = e.search("ai zzzz", &scoped());
+        assert_eq!(titles(&r), ["Old AI"]);
+        assert_eq!(r.hits[0].tier, 4);
+    }
+
+    #[test]
+    fn scoped_empty_query_lists_the_scope_and_ghosts_stay_out() {
+        let mut e = corpus();
+        e.set_ghosts(vec![Ghost { target: "Airflow Ghost".into(), refs: 2 }]);
+        e.set_scope(vec!["Airflow Basics.md".into(), "aim high.md".into()]);
+        let mut t = titles(&e.search("", &scoped())).iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        t.sort();
+        assert_eq!(t, ["Airflow Basics", "aim high"]);
+        assert!(e.search("airflow", &opts()).hits.iter().any(|h| h.is_ghost));
+        assert_eq!(titles(&e.search("airflow", &scoped())), ["Airflow Basics"]);
+        // an empty scope matches nothing
+        e.set_scope(Vec::new());
+        assert!(e.search("", &scoped()).hits.is_empty());
+        assert!(e.search("airflow", &scoped()).hits.is_empty());
+    }
+
+    #[test]
+    fn scope_follows_a_rename() {
+        let mut e = corpus();
+        e.set_scope(vec!["Airflow Basics.md".into()]);
+        assert!(e.rename("Airflow Basics.md", "Tools/Airflow Basics.md"));
+        assert_eq!(e.search("airflow", &scoped()).hits[0].path, "Tools/Airflow Basics.md");
+    }
+
+    #[test]
+    fn semantic_scoped_ranks_within_the_scope() {
+        let mut e = with_vectors(&[("AI in Data Engineering.md", 0.0), ("Airflow Basics.md", 10.0), ("aim high.md", 40.0)]);
+        e.set_scope(vec!["aim high.md".into()]);
+        // top 1 of the vault is outside the scope; scoped, the scope's own best comes back
+        assert_eq!(e.semantic(&unit(0.0), 1, 0.0)[0].path, "AI in Data Engineering.md");
+        let r = e.semantic_scoped(&unit(0.0), 1, 0.0, true);
+        assert_eq!(r.iter().map(|h| h.path.as_str()).collect::<Vec<_>>(), ["aim high.md"]);
+        assert_eq!(e.semantic_scoped(&unit(0.0), 1, 0.0, false)[0].path, "AI in Data Engineering.md");
     }
 }
