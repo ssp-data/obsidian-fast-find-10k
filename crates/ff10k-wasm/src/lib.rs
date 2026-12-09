@@ -133,8 +133,20 @@ impl WasmEngine {
         to_json(&self.inner.similar(path, limit as usize, min_score))
     }
 
-    pub fn semantic(&self, query_vec: &[f32], limit: u32, min_score: f32) -> String {
-        to_json(&self.inner.semantic(query_vec, limit as usize, min_score))
+    /// `scoped`: only notes of the scope (`set_scope`), when one is set.
+    pub fn semantic(&self, query_vec: &[f32], limit: u32, min_score: f32, scoped: bool) -> String {
+        to_json(&self.inner.semantic_scoped(query_vec, limit as usize, min_score, scoped))
+    }
+
+    /// `["path", ...]`: the notes scoped searches are limited to; throws on invalid JSON.
+    pub fn set_scope(&mut self, paths_json: &str) -> Result<(), JsValue> {
+        let paths: Vec<String> = serde_json::from_str(paths_json).map_err(js_err)?;
+        self.inner.set_scope(paths);
+        Ok(())
+    }
+
+    pub fn clear_scope(&mut self) {
+        self.inner.clear_scope();
     }
 
     /// `data` arrives as an owned `Vec` (wasm-bindgen copies the `Float32Array` into wasm memory

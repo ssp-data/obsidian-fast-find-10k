@@ -29,7 +29,8 @@ the indexer, worker, cache or bridge change).
 - `plugin/src`: `main.ts` (lifecycle, settings, ribbon, dictionary note, language toggle),
   `indexer.ts` (vault diff + events, 500 ms coalescing) over `cache.ts` (IndexedDB raw text,
   frecency, combos), `engine-client.ts` + `worker.ts` + `protocol.ts` (wasm embedded in `main.js`
-  via Blob URL), `unresolved.ts` (ghost docs), `actions.ts` (open/create/copy), `keys.ts`
+  via Blob URL), `unresolved.ts` (ghost docs), `base-scope.ts` (a base's notes via the CLI's `base:query`
+  handler, for Tab on a base row → `Engine::set_scope` + `SearchOptions.scoped`), `actions.ts` (open/create/copy), `keys.ts`
   (binding parse, alternatives), `settings.ts`, `settings-tab.ts` (declarative on 1.13+,
   imperative fallback), `smart-connections-bridge.ts`, `debug.ts`; `ui/`: `modal.ts` (Telescope
   modal, keymap scope), `results.ts`, `preview.ts`, `similar.ts`, `help.ts`, `contrast.ts`,

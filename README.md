@@ -107,7 +107,7 @@ Defaults (`Mod` is Cmd on macOS, Ctrl elsewhere); every binding can be changed i
 | Alt+J / Alt+K | scroll the preview down / up (Alt rather than Shift so every capital letter stays typable, for note names created with Shift+Enter) |
 | Alt+N / Alt+P (or Alt+Shift+N) | next / previous highlighted match in the preview (the preview header shows `3 / 12 matches`) |
 | Ctrl+M | preview shows only the lines around each match, with line numbers, or the whole note again (clicking the preview header does the same; a `matches` pill on mobile) |
-| Tab | focus the similar-notes panel (Tab again or Esc returns) |
+| Tab | focus the similar-notes panel (Tab again or Esc returns); on a base row: search inside that base (see below) |
 | Alt+L / Alt+H | vim-style: move into the similar-notes panel on the right / back to the results on the left |
 | Enter | open |
 | Mod+Enter | open in a new tab |
@@ -123,6 +123,12 @@ Defaults (`Mod` is Cmd on macOS, Ctrl elsewhere); every binding can be changed i
 | Ctrl+C | clear the query (the cleared text is kept for "Search (resume last)"); while text is selected in the field, Ctrl+C copies as usual |
 | Ctrl+? (Ctrl+Shift+/) | toggle the key help |
 | Esc | close (or leave the similar panel / help) |
+
+### Search inside a base
+
+Select a `.base` row (`type:base books` finds one fast) and press Tab: the search is now limited to the notes that base lists, and the box empties for the words to find in them. A chip in front of the input (`in Books ✕`) shows the scope; an empty query lists the base's recent notes; the counter reads `hits / notes in the base`. Backspace in the empty box, or a click on the chip, returns to the whole vault with the query that led to the base. Everything else works as usual inside the scope: tiers, filters, files only, the semantic tier, the preview.
+
+The base's notes are the ones Obsidian itself returns for the base's first view (the base's own filters and that view's filters, evaluated by Obsidian), read once when you press Tab. Obsidian has no public plugin call for this, so the plugin uses the handler behind the CLI's `base:query` command (Obsidian 1.12+); on a version without it, Tab on a base shows a notice and the search stays as it is. Only markdown notes are listed, a base without views cannot be entered, and there is no key for it on mobile yet.
 
 ### Settings
 

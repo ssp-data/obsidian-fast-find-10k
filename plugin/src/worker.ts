@@ -108,7 +108,7 @@ async function handle(m: Req): Promise<void> {
 				post({ t: 'results', id: m.id, res: null, stale: true });
 				return;
 			}
-			const opts = { mode: m.mode, limit: m.limit, nowSecs: Date.now() / 1000, debug: m.debug };
+			const opts = { mode: m.mode, limit: m.limit, nowSecs: Date.now() / 1000, debug: m.debug, scoped: m.scoped === true };
 			const t0 = performance.now();
 			const json = eng().search(m.query, JSON.stringify(opts));
 			const elapsedUs = Math.round((performance.now() - t0) * 1000);
@@ -122,7 +122,11 @@ async function handle(m: Req): Promise<void> {
 			post({ t: 'similar', id: m.id, items: parse(eng().similar(m.path, m.limit, m.minScore)) });
 			return;
 		case 'semantic':
-			post({ t: 'semantic', id: m.id, items: parse(eng().semantic(m.vec, m.limit, m.minScore)) });
+			post({ t: 'semantic', id: m.id, items: parse(eng().semantic(m.vec, m.limit, m.minScore, m.scoped === true)) });
+			return;
+		case 'scope':
+			if (m.paths === null) eng().clear_scope();
+			else eng().set_scope(JSON.stringify(m.paths));
 			return;
 		case 'ghosts':
 			eng().set_ghosts(JSON.stringify(m.ghosts));

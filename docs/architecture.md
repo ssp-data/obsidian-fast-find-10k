@@ -28,7 +28,7 @@ flowchart LR
   IX -- rows --> C
   C -- warm start --> IX
   IX -- upsert / remove / rename --> E
-  UI -- search, similar, docText --> E
+  UI -- search, similar, docText, scope --> E
   E -- hits with tier, badge, excerpt --> UI
   SC -- Float32 matrix of note vectors --> E
 ```

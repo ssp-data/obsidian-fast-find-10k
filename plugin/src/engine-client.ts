@@ -66,13 +66,20 @@ export class EngineClient {
 		this.send({ t: 'rename', old: oldPath, new: newPath });
 	}
 
-	/** Resolves only for the newest search; every older pending search rejects with 'stale'. */
-	search(query: string, mode: Mode, limit: number, debug: boolean): Promise<SearchResponse> {
+	/** The notes scoped searches see ("search inside a base"); null clears the scope. Requests
+	 * reach the worker in order, so a search sent after this call already runs in the new scope. */
+	setScope(paths: string[] | null): void {
+		this.send({ t: 'scope', paths });
+	}
+
+	/** Resolves only for the newest search; every older pending search rejects with 'stale'.
+	 * `scoped`: only the notes given to `setScope` (the whole index while no scope is set). */
+	search(query: string, mode: Mode, limit: number, debug: boolean, scoped = false): Promise<SearchResponse> {
 		const id = this.nextId++;
 		this.latestSearchId = id;
 		for (const old of this.searchIds) this.reject(old, 'stale');
 		this.searchIds.add(id);
-		return this.request<SearchResponse>(id, { t: 'search', id, query, mode, limit, debug });
+		return this.request<SearchResponse>(id, scoped ? { t: 'search', id, query, mode, limit, debug, scoped } : { t: 'search', id, query, mode, limit, debug });
 	}
 
 	similar(path: string, limit: number, minScore: number): Promise<SimilarHit[]> {
@@ -80,9 +87,9 @@ export class EngineClient {
 		return this.request<SimilarHit[]>(id, { t: 'similar', id, path, limit, minScore });
 	}
 
-	semantic(vec: Float32Array, limit: number, minScore: number): Promise<SemanticHit[]> {
+	semantic(vec: Float32Array, limit: number, minScore: number, scoped = false): Promise<SemanticHit[]> {
 		const id = this.nextId++;
-		return this.request<SemanticHit[]>(id, { t: 'semantic', id, vec, limit, minScore });
+		return this.request<SemanticHit[]>(id, scoped ? { t: 'semantic', id, vec, limit, minScore, scoped } : { t: 'semantic', id, vec, limit, minScore });
 	}
 
 	setGhosts(ghosts: Ghost[]): void {

@@ -11,11 +11,12 @@ import { keyLabel as keyLabelFor, parseKeySpec, splitSpecs } from '../keys';
 import type { FastFindSettings, Keymap } from '../settings';
 import { fontScaleFactor } from '../settings';
 import type { SmartConnectionsBridge } from '../smart-connections-bridge';
+import { baseMembers, scopeLabel } from '../base-scope';
 import { applyContrast } from './contrast';
 import { Preview, queryTerms } from './preview';
 import { renderHelp } from './help';
 import { NamePromptModal } from './name-prompt';
-import { renderRow, renderTierLabel } from './results';
+import { fileKind, renderRow, renderTierLabel } from './results';
 import { type PanelItem, SimilarPanel } from './similar';
 
 const LIMIT = 50;
@@ -223,6 +224,15 @@ export class FastFindModal extends Modal {
 	private helpScope: Scope | null = null;
 	/** The footer's "open all" hint; null when the footer is hidden (mobile, key hints off). */
 	private openAllHint: HTMLElement | null = null;
+	/** The footer's "search inside base" hint, shown while the selected row is a base. */
+	private baseHint: HTMLElement | null = null;
+	/** Searching inside a base: its path and title, its first view's name, how many notes it
+	 * lists, and the query to put back on leaving. The engine holds the note list (`setScope`). */
+	private baseScope: { path: string; name: string; view: string; size: number; prevQuery: string } | null = null;
+	/** Bumped per enter/leave; a slower base lookup that lost the race is dropped. */
+	private scopeSeq = 0;
+	/** "in <base> ✕" before the input while searching inside a base. */
+	private scopeEl!: HTMLElement;
 	/** Query to prefill instead of the editor selection ("Search (resume last)"); null or '' = none. */
 	private readonly resume: string | null;
 
@@ -262,6 +272,9 @@ export class FastFindModal extends Modal {
 		contentEl.addClass('ff10k-content');
 
 		const bar = contentEl.createDiv({ cls: 'ff10k-bar' });
+		this.scopeEl = bar.createSpan({ cls: 'ff10k-scope', attr: { title: 'Searching inside this base. Click, or Backspace in the empty box, to search the whole vault again' } });
+		this.scopeEl.hide();
+		this.scopeEl.addEventListener('click', () => this.leaveBase());
 		this.inputEl = bar.createEl('input', { cls: 'ff10k-input', type: 'text', attr: { placeholder: 'Find a note…', spellcheck: 'false' } });
 		if (Platform.isMobile) {
 			// no Esc on a phone: a close button at the end of the search line
@@ -360,6 +373,13 @@ export class FastFindModal extends Modal {
 			this.search();
 		});
 		this.inputEl.addEventListener('focus', () => this.leaveSimilar());
+		// Backspace in the empty box steps out of the base, like deleting a chip
+		this.inputEl.addEventListener('keydown', (e) => {
+			if (e.key === 'Backspace' && this.baseScope && this.inputEl.value === '') {
+				e.preventDefault();
+				this.leaveBase();
+			}
+		});
 		this.unsubscribeStatus =
 			this.plugin.indexer?.onStatus((s) => {
 				this.renderStatus();
@@ -375,6 +395,8 @@ export class FastFindModal extends Modal {
 	onClose(): void {
 		this.renderComponent.unload();
 		this.closed = true;
+		if (this.baseScope) this.plugin.engine?.setScope(null);
+		this.baseScope = null;
 		this.plugin.rememberQuery(this.inputEl.value);
 		window.cancelAnimationFrame(this.paintFrame);
 		this.hideHelp();
@@ -394,7 +416,7 @@ export class FastFindModal extends Modal {
 			create: () => void this.startCreate('same'),
 			createTab: () => void this.startCreate('tab'),
 			semantic: () => this.forceSemantic(),
-			focusSimilar: () => this.enterSimilar(km),
+			focusSimilar: () => this.tab(km),
 			panelRight: () => this.enterSimilar(km),
 			panelLeft: () => this.leaveSimilar(),
 			filesOnly: () => this.setMode(this.state.mode === 'all' ? 'filesOnly' : 'all'),
@@ -466,7 +488,7 @@ export class FastFindModal extends Modal {
 			this.engineDead('disposed');
 			return Promise.resolve();
 		}
-		return engine.search(query, this.state.mode, LIMIT, this.state.debug).then(
+		return engine.search(query, this.state.mode, LIMIT, this.state.debug, this.baseScope !== null).then(
 			(res) => {
 				if (this.closed || id !== this.seq || query !== this.inputEl.value) return;
 				const t0 = performance.now();
@@ -505,9 +527,11 @@ export class FastFindModal extends Modal {
 		this.lastTier = -1;
 		this.renderUpTo(Math.min(Math.max(INITIAL_ROWS, this.state.selected + 1), res.hits.length));
 		this.rowEls[this.state.selected]?.scrollIntoView({ block: 'nearest' });
-		this.emptyEl = res.hits.length === 0 ? this.resultsEl.createDiv({ cls: 'ff10k-empty', text: this.state.query ? 'No matches' : 'No recent notes' }) : null;
+		const nothing = this.baseScope && this.state.query ? `No matches in ${this.baseScope.name}` : this.state.query ? 'No matches' : 'No recent notes';
+		this.emptyEl = res.hits.length === 0 ? this.resultsEl.createDiv({ cls: 'ff10k-empty', text: nothing }) : null;
 		this.renderStatus();
 		this.updateOpenAllHint();
+		this.updateBaseHint();
 		this.schedulePaint();
 	}
 
@@ -540,7 +564,7 @@ export class FastFindModal extends Modal {
 		if (!vec || !current()) return;
 		let found: SemanticHit[];
 		try {
-			found = await engine.semantic(vec, SEMANTIC_ROWS, settings.semanticMinSimilarity);
+			found = await engine.semantic(vec, SEMANTIC_ROWS, settings.semanticMinSimilarity, this.baseScope !== null);
 		} catch {
 			return;
 		}
@@ -593,7 +617,8 @@ export class FastFindModal extends Modal {
 			return;
 		}
 		const ms = Math.round(this.state.elapsedUs / 1000);
-		this.statusEl.setText(`${this.state.hits.length} / ${this.state.totalDocs.toLocaleString()} · ${ms === 0 ? '<1' : ms} ms`);
+		const total = this.baseScope ? this.baseScope.size : this.state.totalDocs;
+		this.statusEl.setText(`${this.state.hits.length} / ${total.toLocaleString()} · ${ms === 0 ? '<1' : ms} ms`);
 	}
 
 	private renderFooter(el: HTMLElement): void {
@@ -611,6 +636,7 @@ export class FastFindModal extends Modal {
 			[[km.toggleMatchesOnly], 'matches only'],
 			[[km.togglePreview], 'toggle preview'],
 			[[km.focusSimilar, km.panelRight], 'similar notes'],
+			[[km.focusSimilar], 'search inside base'],
 			[[km.toggleDebug], 'why ranked'],
 			[[km.toggleLanguages], 'languages'],
 			[[km.openAll], 'open all'],
@@ -623,8 +649,76 @@ export class FastFindModal extends Modal {
 			span.createEl('kbd', { text: keys.map(keyLabel).join(' / ') });
 			span.appendText(` ${label}`);
 			if (label === 'open all') this.openAllHint = span;
+			if (label === 'search inside base') this.baseHint = span;
 		}
 		this.openAllHint?.hide();
+		this.baseHint?.hide();
+	}
+
+	/** The selected row when it is a base that Tab would enter. */
+	private selectedBase(): Hit | null {
+		const hit = this.state.hits[this.state.selected];
+		return hit && !hit.isGhost && fileKind(hit.path) === 'base' && hit.path !== this.baseScope?.path ? hit : null;
+	}
+
+	/** The "search inside base" hint shows only while the selected row is a base. */
+	private updateBaseHint(): void {
+		this.baseHint?.toggle(this.selectedBase() !== null);
+	}
+
+	/** Tab: on a base row, search inside that base; on any other row, the similar panel. */
+	private tab(km: Keymap): void {
+		const base = this.selectedBase();
+		if (base && !this.similarScope) void this.enterBase(base);
+		else this.enterSimilar(km);
+	}
+
+	/** Limits the search to the notes the base lists in its first view (as Obsidian evaluates
+	 * it) and empties the box for the words to find in them. Dropped when the user typed or
+	 * moved on while the base was read; a base that cannot be read leaves the search as it is. */
+	private async enterBase(hit: Hit): Promise<void> {
+		const seq = ++this.scopeSeq;
+		const query = this.inputEl.value;
+		const res = await baseMembers(this.app, hit.path);
+		if (this.closed || seq !== this.scopeSeq || this.inputEl.value !== query || this.selectedBase()?.path !== hit.path) return;
+		if (!res.ok) {
+			new Notice(res.reason === 'unavailable' ? `Fast Find 10K: cannot search inside a base (${res.message})` : `Fast Find 10K: could not read "${hit.title}" (${res.message})`);
+			return;
+		}
+		if (res.paths.length === 0) {
+			new Notice(`Fast Find 10K: "${hit.title}" lists no notes`);
+			return;
+		}
+		const engine = this.plugin.engine;
+		if (!engine) return;
+		engine.setScope(res.paths);
+		this.baseScope = { path: hit.path, name: hit.title, view: res.view, size: res.paths.length, prevQuery: this.baseScope?.prevQuery ?? query };
+		this.renderScope();
+		this.inputEl.value = '';
+		this.inputEl.focus();
+		this.search();
+	}
+
+	/** Back to the whole vault, with the query that led to the base. */
+	private leaveBase(): void {
+		if (!this.baseScope) return;
+		this.scopeSeq++;
+		const { prevQuery } = this.baseScope;
+		this.baseScope = null;
+		this.plugin.engine?.setScope(null);
+		this.renderScope();
+		this.inputEl.value = prevQuery;
+		this.inputEl.focus();
+		this.search();
+	}
+
+	private renderScope(): void {
+		this.scopeEl.empty();
+		this.scopeEl.toggle(this.baseScope !== null);
+		this.inputEl.setAttr('placeholder', this.baseScope ? `Find in ${this.baseScope.name}…` : 'Find a note…');
+		if (!this.baseScope) return;
+		this.scopeEl.createSpan({ text: scopeLabel(this.baseScope.name, this.baseScope.view) });
+		this.scopeEl.createSpan({ cls: 'ff10k-scope-x', text: '✕' });
 	}
 
 	/** The "open all" hint shows only while the shown notes are few enough. */
@@ -642,6 +736,7 @@ export class FastFindModal extends Modal {
 		const row = this.rowEls[next];
 		row.addClass('is-selected');
 		row.scrollIntoView({ block: 'nearest' });
+		this.updateBaseHint();
 		this.schedulePaint();
 	}
 
