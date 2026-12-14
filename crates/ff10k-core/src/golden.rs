@@ -186,6 +186,12 @@ pub fn run_golden(vault_dir: &Path, golden: &Path) -> Vec<Failure> {
 
 /// Like [`run_golden`], loading the vault through [`load_vault_with`] with `exclude`.
 pub fn run_golden_with(vault_dir: &Path, golden: &Path, exclude: &dyn Fn(&str) -> bool) -> Vec<Failure> {
+    run_golden_extra(vault_dir, golden, exclude, None)
+}
+
+/// Like [`run_golden_with`], also loading the extracted-text store at `extracted` (the CLI's
+/// `--extracted`) on top of the one the golden file names.
+pub fn run_golden_extra(vault_dir: &Path, golden: &Path, exclude: &dyn Fn(&str) -> bool, extracted: Option<&Path>) -> Vec<Failure> {
     let mut engine = load_vault_with(vault_dir, exclude).map(|(e, _)| e).unwrap_or_else(|e| panic!("cannot load vault {}: {e}", vault_dir.display()));
     let text = std::fs::read_to_string(golden).unwrap_or_else(|e| panic!("cannot read {}: {e}", golden.display()));
     let file: GoldenFile = toml::from_str(&text).unwrap_or_else(|e| panic!("cannot parse {}: {e}", golden.display()));
@@ -197,6 +203,13 @@ pub fn run_golden_with(vault_dir: &Path, golden: &Path, exclude: &dyn Fn(&str) -
             .find(|p| p.is_file())
             .unwrap_or_else(|| panic!("extracted store {rel} not found above {}", golden.display()));
         let json = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let entries = crate::extracted::load_extracted_store(&json).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
+        for (p, mtime, text) in entries {
+            engine.upsert_extracted(&p, mtime, &text);
+        }
+    }
+    if let Some(path) = extracted {
+        let json = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         let entries = crate::extracted::load_extracted_store(&json).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
         for (p, mtime, text) in entries {
             engine.upsert_extracted(&p, mtime, &text);

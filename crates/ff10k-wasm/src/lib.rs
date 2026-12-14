@@ -71,6 +71,15 @@ impl WasmEngine {
         Ok(docs.len() as u32)
     }
 
+    /// `[{path, mtime, text}]` of text recognised in images and PDFs; returns the count applied.
+    pub fn upsert_extracted_batch(&mut self, json: &str) -> Result<u32, JsValue> {
+        let docs: Vec<Doc> = serde_json::from_str(json).map_err(js_err)?;
+        for d in &docs {
+            self.inner.upsert_extracted(&d.path, d.mtime, &d.text);
+        }
+        Ok(docs.len() as u32)
+    }
+
     /// Drops every indexed note (rebuild); frecency, combos, ghosts and vectors stay.
     pub fn clear(&mut self) {
         self.inner.clear();
