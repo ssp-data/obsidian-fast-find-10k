@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import esbuild from 'esbuild';
 
 globalThis.window = globalThis;
@@ -63,7 +64,9 @@ test('extractor: args, id, tsv filter, failure and abort', async () => {
 	assert.equal(seen.opts.env.OMP_THREAD_LIMIT, '1');
 	assert.equal(seen.opts.maxBuffer, 64 * 1024 * 1024);
 
-	const bad = nativeExtractor(info, 'eng', (p) => p, async () => ({ stdout: '', stderr: 'Error during processing.' }));
+	const warn = nativeExtractor(info, 'eng', (p) => p, async () => ({ stdout: tsv, stderr: 'Error in pixReadStream: bad' }));
+	assert.equal(await warn.run({ path: 'a.png', mtime: 1, size: 5000 }, new AbortController().signal), 'streaming');
+	const bad = nativeExtractor(info, 'eng', (p) => p, async () => { throw new Error('exit 1'); });
 	assert.equal(await bad.run({ path: 'a.png', mtime: 1, size: 5000 }, new AbortController().signal), null);
 
 	const hang = nativeExtractor(info, 'eng', (p) => p, (_f, _a, o) =>
@@ -95,7 +98,13 @@ test('real tesseract: reads fixture, broken file gives null', { skip: !hasTess }
 	assert.equal(await ex.run({ path: fx('broken.png'), mtime: 1, size: 100 }, new AbortController().signal), null);
 });
 
-test('real tesseract: abort kills the child', { skip: !hasTess }, async () => {
+let hasMagick = true;
+try {
+	execFileSync('magick', ['-version'], { stdio: 'ignore' });
+} catch {
+	hasMagick = false;
+}
+test('real tesseract: abort kills the child', { skip: !hasTess || !hasMagick }, async () => {
 	const big = '/tmp/ff10k-big-ocr.png';
 	execFileSync('magick', ['-size', '6000x6000', 'plasma:fractal', big]);
 	const real = nodeExec(true);
@@ -126,5 +135,6 @@ test('real tesseract: abort kills the child', { skip: !hasTess }, async () => {
 		assert.throws(() => process.kill(pid, 0));
 	} finally {
 		cp.execFile = orig;
+		rmSync(big, { force: true });
 	}
 });

@@ -38,6 +38,7 @@ const RUN_TIMEOUT_MS = 120_000;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type NodeRequire = (id: string) => any;
 function nodeRequire(): NodeRequire | null {
+	if (typeof window === 'undefined') return null;
 	const r = (window as unknown as { require?: NodeRequire }).require;
 	return typeof r === 'function' ? r : null;
 }
@@ -111,14 +112,15 @@ export function nativeExtractor(info: NativeInfo, langs: string, absPath: (p: st
 		async run(f: FileStat, signal: AbortSignal): Promise<string | null> {
 			if (!run || signal.aborted) return null;
 			try {
-				const env = { ...(window as unknown as { process?: { env: Record<string, string | undefined> } }).process?.env, OMP_THREAD_LIMIT: '1' };
+				const w = typeof window === 'undefined' ? undefined : (window as unknown as { process?: { env: Record<string, string | undefined> } });
+				const base = w?.process?.env ?? (typeof process !== 'undefined' ? process.env : {});
+				const env = { ...base, OMP_THREAD_LIMIT: '1' };
 				const r = await run(info.bin, [absPath(f.path), 'stdout', '-l', effective, 'tsv'], {
 					env,
 					timeout: RUN_TIMEOUT_MS,
 					maxBuffer: MAX_BUFFER,
 					signal,
 				});
-				if (/\bError\b/.test(r.stderr)) return null;
 				return filterTsv(r.stdout);
 			} catch (e) {
 				debugLog('native ocr failed', f.path, e);
