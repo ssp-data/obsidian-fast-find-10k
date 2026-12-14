@@ -133,3 +133,61 @@ test('flush failure keeps dirty and retries', async () => {
 	await s.flush();
 	assert.ok(JSON.parse(a.files[P]).entries['a.png']);
 });
+
+test('set during an in-flight flush is persisted by the next flush', async () => {
+	const a = fakeAdapter();
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	s.set('a.png', ent('a', 1));
+	const w = a.write;
+	let release;
+	a.write = async (p, d) => {
+		await new Promise((r) => (release = r));
+		return w(p, d);
+	};
+	const f = s.flush();
+	while (!release) await new Promise((r) => setTimeout(r, 0));
+	s.set('b.png', ent('b', 2));
+	release();
+	await f;
+	a.write = w;
+	assert.equal(s.get('b.png').text, 'b');
+	await s.flush();
+	assert.deepEqual(Object.keys(JSON.parse(a.files[P]).entries).sort(), ['a.png', 'b.png']);
+});
+
+test('two unawaited flushes give a valid file with everything', async () => {
+	const a = fakeAdapter();
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	s.set('a.png', ent('a', 1));
+	const f1 = s.flush();
+	s.set('b.png', ent('b', 2));
+	const f2 = s.flush();
+	await Promise.all([f1, f2]);
+	assert.deepEqual(Object.keys(JSON.parse(a.files[P]).entries).sort(), ['a.png', 'b.png']);
+	assert.ok(!(P + '.tmp' in a.files));
+});
+
+test('clear during a flush leaves an empty store', async () => {
+	const a = fakeAdapter({ [P]: file({ 'old.png': ent('o', 1) }) });
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	s.set('a.png', ent('a', 2));
+	const f = s.flush();
+	const c = s.clear();
+	await Promise.all([f, c]);
+	assert.deepEqual(JSON.parse(a.files[P]).entries, {});
+	assert.equal([...s.entries()].length, 0);
+});
+
+test('invalid entries are dropped on load; disk-only path can be removed', async () => {
+	const a = fakeAdapter({ [P]: file({ 'bad.png': null, 'ok.png': ent('ok', 1), 'x.png': ent('x', 1) }) });
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	assert.deepEqual([...s.entries()].map(([k]) => k).sort(), ['ok.png', 'x.png']);
+	a.files[P] = file({ 'ok.png': ent('ok', 1), 'other.png': ent('o', 1) });
+	s.remove('other.png');
+	await s.flush();
+	assert.ok(!('other.png' in JSON.parse(a.files[P]).entries));
+});

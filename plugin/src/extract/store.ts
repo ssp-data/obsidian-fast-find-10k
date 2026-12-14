@@ -23,12 +23,26 @@ export interface StoreFile {
 
 export type StoreAdapter = Pick<DataAdapter, 'read' | 'write' | 'exists' | 'remove' | 'rename'>;
 
+function validEntry(e: unknown): e is Entry {
+	const x = e as Partial<Entry> | null;
+	return (
+		!!x &&
+		typeof x.mtime === 'number' &&
+		typeof x.size === 'number' &&
+		typeof x.text === 'string' &&
+		typeof x.extractedAt === 'number' &&
+		(x.status === 'ok' || x.status === 'empty' || x.status === 'failed')
+	);
+}
+
 /** Parses a store file; null when it is not valid JSON or has an unknown version. */
 function parse(raw: string): Map<string, Entry> | null {
 	try {
 		const f = JSON.parse(raw) as Partial<StoreFile> | null;
 		if (!f || f.version !== 1 || typeof f.entries !== 'object' || f.entries === null) return null;
-		return new Map(Object.entries(f.entries));
+		const m = new Map<string, Entry>();
+		for (const [k, e] of Object.entries(f.entries)) if (validEntry(e)) m.set(k, e);
+		return m;
 	} catch {
 		return null;
 	}
@@ -44,6 +58,10 @@ export class ExtractedStore {
 	/** The file on disk failed to parse at load. */
 	private unreadable = false;
 	private readonly tmp: string;
+	/** Bumped on every change; a flush only clears `dirty` when it did not move meanwhile. */
+	private gen = 0;
+	/** flush/clear run one at a time (they share the tmp file). */
+	private chain: Promise<void> = Promise.resolve();
 
 	constructor(
 		private adapter: StoreAdapter,
@@ -57,6 +75,7 @@ export class ExtractedStore {
 		this.map = new Map();
 		this.removed.clear();
 		this.dirty = this.written = this.unreadable = false;
+		this.gen++;
 		try {
 			let source = this.path;
 			if (!(await this.adapter.exists(this.path))) {
@@ -87,73 +106,92 @@ export class ExtractedStore {
 		this.map.set(path, e);
 		this.removed.delete(path);
 		this.dirty = this.written = true;
+		this.gen++;
 	}
 
 	remove(path: string): void {
-		if (this.map.delete(path)) {
-			this.removed.add(path);
-			this.dirty = true;
-		}
+		this.map.delete(path);
+		this.removed.add(path); // also when it exists only on disk
+		this.dirty = true;
+		this.gen++;
 	}
 
 	rename(oldPath: string, newPath: string): void {
 		const e = this.map.get(oldPath);
-		if (!e) return;
 		this.map.delete(oldPath);
 		this.removed.add(oldPath);
+		this.dirty = true;
+		this.gen++;
+		if (!e) return;
 		this.map.set(newPath, e);
 		this.removed.delete(newPath);
-		this.dirty = this.written = true;
+		this.written = true;
 	}
 
 	entries(): IterableIterator<[string, Entry]> {
 		return this.map.entries();
 	}
 
-	async flush(): Promise<void> {
+	flush(): Promise<void> {
+		return this.enqueue(() => this.doFlush());
+	}
+
+	/** "Re-run OCR": drops every entry, on disk too (no merge). */
+	clear(): Promise<void> {
+		return this.enqueue(() => this.doClear());
+	}
+
+	private enqueue(fn: () => Promise<void>): Promise<void> {
+		const run = this.chain.then(fn, fn);
+		this.chain = run.catch(() => undefined);
+		return run;
+	}
+
+	private async doFlush(): Promise<void> {
 		if (!this.dirty) return;
 		// An unreadable file is only replaced when we have something of our own to write.
 		if (this.unreadable && !this.written) return;
 		try {
-			const merged = await this.mergeWithDisk();
-			await this.replace(merged);
-			this.map = merged;
-			this.removed.clear();
-			this.dirty = this.written = this.unreadable = false;
+			await this.mergeDisk();
+			const gen = this.gen;
+			await this.replace(this.map);
+			if (gen === this.gen) {
+				this.removed.clear();
+				this.dirty = this.written = this.unreadable = false;
+			}
 		} catch (e) {
 			debugLog('extracted store: flush failed', e); // stays dirty, retried next flush
 		}
 	}
 
-	/** "Re-run OCR": drops every entry, on disk too (no merge). */
-	async clear(): Promise<void> {
+	private async doClear(): Promise<void> {
 		this.map = new Map();
 		this.removed.clear();
+		this.gen++;
 		try {
 			if (this.unreadable) await this.keepBroken();
+			const gen = this.gen;
 			await this.replace(this.map);
-			this.dirty = this.written = this.unreadable = false;
+			if (gen === this.gen) this.dirty = this.written = this.unreadable = false;
 		} catch (e) {
 			this.dirty = this.written = true;
 			debugLog('extracted store: clear failed', e);
 		}
 	}
 
-	private async mergeWithDisk(): Promise<Map<string, Entry>> {
-		const merged = new Map<string, Entry>();
-		if (await this.adapter.exists(this.path)) {
-			const disk = parse(await this.adapter.read(this.path));
-			if (disk) {
-				for (const [p, e] of disk) if (!this.removed.has(p)) merged.set(p, e);
-			} else {
-				await this.keepBroken();
-			}
+	/** Folds the disk file into the live map (no await after the read, so nothing is lost). */
+	private async mergeDisk(): Promise<void> {
+		if (!(await this.adapter.exists(this.path))) return;
+		const disk = parse(await this.adapter.read(this.path));
+		if (!disk) {
+			await this.keepBroken();
+			return;
 		}
-		for (const [p, e] of this.map) {
-			const d = merged.get(p);
-			if (!d || e.extractedAt >= d.extractedAt) merged.set(p, e);
+		for (const [p, e] of disk) {
+			if (this.removed.has(p)) continue;
+			const cur = this.map.get(p);
+			if (!cur || e.extractedAt > cur.extractedAt) this.map.set(p, e);
 		}
-		return merged;
 	}
 
 	/** Moves an unreadable file aside so it is never lost. */
