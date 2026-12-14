@@ -138,3 +138,13 @@ test('real tesseract: abort kills the child', { skip: !hasTess || !hasMagick }, 
 		rmSync(big, { force: true });
 	}
 });
+
+test('binary gone (ENOENT/EACCES) throws ExtractorUnavailableError', async () => {
+	const info = { bin: '/gone/tesseract', version: '5.5.0', langs: ['eng'] };
+	for (const code of ['ENOENT', 'EACCES']) {
+		const ex = nativeExtractor(info, 'eng', (p) => p, async () => {
+			throw Object.assign(new Error('spawn ' + code), { code });
+		});
+		await assert.rejects(ex.run({ path: 'a.png', mtime: 1, size: 5000 }, new AbortController().signal), (e) => e.name === 'ExtractorUnavailableError' && e.message.includes(code));
+	}
+});

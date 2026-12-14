@@ -49,6 +49,11 @@ function fakeAdapter(files = {}) {
 			this.removed.push(p);
 			m.delete(p);
 		},
+		async rename(a, b) {
+			if (m.has(b)) throw new Error('EEXIST ' + b);
+			m.set(b, m.get(a));
+			m.delete(a);
+		},
 	};
 }
 
@@ -75,6 +80,8 @@ test('downloads missing assets, creates the folder, reports byte progress', asyn
 	assert.deepEqual(f.calls, [a.url, b.url]);
 	assert.equal(new TextDecoder().decode(ad.m.get('p/ocr/a.js')), 'alpha');
 	assert.equal(new TextDecoder().decode(ad.m.get('p/ocr/b.gz')), 'bravo!!');
+	assert.deepEqual(ad.writes, ['p/ocr/a.js.tmp', 'p/ocr/b.gz.tmp'], 'written under a temp name');
+	assert.deepEqual([...ad.m.keys()].filter((k) => k.endsWith('.tmp')), []);
 	assert.deepEqual(progress.at(0), [0, 12]);
 	assert.deepEqual(progress.at(-1), [12, 12]);
 	for (let i = 1; i < progress.length; i++) assert.ok(progress[i][0] >= progress[i - 1][0]);
@@ -116,6 +123,19 @@ test('a write that does not read back verified is deleted and throws', async () 
 	};
 	await assert.rejects(ensureAssets(ad, 'p/ocr', [a], fakeFetch({ [a.url]: 'alpha' }).fn, () => {}));
 	assert.ok(!ad.m.has('p/ocr/a.js'));
+	assert.ok(!ad.m.has('p/ocr/a.js.tmp'));
+});
+
+test('a crash mid-write leaves the final name untouched', async () => {
+	const a = asset('a.js', 'alpha');
+	const ad = fakeAdapter({ 'p/ocr/a.js': 'old' });
+	ad.writeBinary = async function (p) {
+		this.m.set(p, ab('al'));
+		throw new Error('crash');
+	};
+	await assert.rejects(ensureAssets(ad, 'p/ocr', [a], fakeFetch({ [a.url]: 'alpha' }).fn, () => {}), /crash/);
+	assert.equal(new TextDecoder().decode(ad.m.get('p/ocr/a.js')), 'old', 'final name untouched');
+	assert.equal(ad.m.has('p/ocr/a.js.tmp'), true, 'only the temp file is partial');
 });
 
 test('HTTP error and fetch failure throw without writing', async () => {

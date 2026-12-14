@@ -3,7 +3,7 @@
 // so the mobile bundle imports nothing Node-only.
 import { debugLog } from '../debug';
 import type { FileStat } from './files';
-import type { Extractor } from './queue';
+import { ExtractorUnavailableError, type Extractor } from './queue';
 import { filterTsv } from './tsv';
 
 export interface ExecOpts {
@@ -123,6 +123,11 @@ export function nativeExtractor(info: NativeInfo, langs: string, absPath: (p: st
 				});
 				return filterTsv(r.stdout);
 			} catch (e) {
+				const code = (e as { code?: unknown } | null)?.code;
+				if (code === 'ENOENT' || code === 'EACCES') {
+					// the binary is gone or not executable: the engine, not this file
+					throw new ExtractorUnavailableError(`tesseract not runnable (${code}): ${info.bin}`);
+				}
 				debugLog('native ocr failed', f.path, e);
 				return null;
 			}

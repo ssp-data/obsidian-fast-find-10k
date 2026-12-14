@@ -289,3 +289,35 @@ test('setConcurrency 1 -> 3 while queued runs up to 3 in flight', async () => {
 	assert.equal(max, 3);
 	await q.stop();
 });
+
+test('engine unavailable: nothing stored, file kept first, queue paused with error; resume re-runs it', async () => {
+	const { ExtractorUnavailableError } = await load('src/extract/queue.ts');
+	let broken = true;
+	const seen = [];
+	const ex = {
+		kind: 'image',
+		id: 'ocr',
+		run: async (f) => {
+			seen.push(f.path);
+			if (broken) throw new ExtractorUnavailableError('worker failed to start');
+			return 'text ' + f.path;
+		},
+	};
+	const { q, store, files } = mk({ extractors: [ex], concurrency: 1 });
+	for (const f of [st('a.png', 2), st('b.png', 1)]) files.set(f.path, f);
+	q.enqueue([...files.values()]);
+	await until(() => q.status().paused);
+	assert.equal(store.m.size, 0);
+	assert.deepEqual(seen, ['a.png']);
+	const s = q.status();
+	assert.equal(s.error, 'worker failed to start');
+	assert.equal(s.done, 0);
+	assert.equal(s.total, 2);
+	broken = false;
+	q.resume();
+	assert.equal(q.status().error, null);
+	await until(() => store.m.size === 2);
+	assert.deepEqual(seen, ['a.png', 'a.png', 'b.png']);
+	assert.equal(store.get('a.png').status, 'ok');
+	await q.stop();
+});

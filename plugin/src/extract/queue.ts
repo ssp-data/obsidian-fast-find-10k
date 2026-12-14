@@ -14,6 +14,25 @@ export interface Extractor {
 	run(f: FileStat, signal: AbortSignal): Promise<string | null>;
 }
 
+/**
+ * Thrown by an extractor when its engine cannot run at all (binary gone, assets invalid, worker
+ * failed to start, extractor terminated): not a property of the file. The queue stores nothing,
+ * keeps the file pending and pauses with `status().error` set until `resume()`.
+ */
+export class ExtractorUnavailableError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'ExtractorUnavailableError';
+	}
+}
+
+/** By name too: tests bundle modules separately, so `instanceof` alone can miss. */
+export function isExtractorUnavailable(e: unknown): e is ExtractorUnavailableError {
+	return e instanceof ExtractorUnavailableError || (e instanceof Error && e.name === 'ExtractorUnavailableError');
+}
+
+const UNAVAILABLE = Symbol('unavailable');
+
 export interface QueueStatus {
 	done: number;
 	total: number;
@@ -21,6 +40,8 @@ export interface QueueStatus {
 	paused: boolean;
 	etaSec: number | null;
 	engine: string;
+	/** Why the queue paused itself (engine unavailable); null otherwise. */
+	error: string | null;
 }
 
 export interface QueueOptions {
@@ -58,6 +79,7 @@ export class ExtractQueue {
 	private done = 0;
 	private total = 0;
 	private paused = false;
+	private error: string | null = null;
 	private stopped = false;
 	private concurrency: number;
 	private unflushed = 0;
@@ -124,6 +146,7 @@ export class ExtractQueue {
 
 	resume(): void {
 		this.paused = false;
+		this.error = null;
 		this.pump();
 		this.emit();
 	}
@@ -167,6 +190,7 @@ export class ExtractQueue {
 			paused: this.paused,
 			etaSec,
 			engine: this.engine,
+			error: this.error,
 		};
 	}
 
@@ -215,7 +239,7 @@ export class ExtractQueue {
 			job.timedOut = true;
 			job.controller.abort();
 		}, this.opts.timeoutMs);
-		let text: string | null = null;
+		let text: string | null | typeof UNAVAILABLE = null;
 		try {
 			text = await this.runAbortable(ex, start, job.controller.signal);
 		} catch (e) {
@@ -225,6 +249,13 @@ export class ExtractQueue {
 		const aborted = job.controller.signal.aborted;
 		const path = job.stat.path; // may have been renamed meanwhile
 		if (this.jobs.get(path) === job) this.jobs.delete(path);
+		if (text === UNAVAILABLE) {
+			// The engine, not the file: keep the file first in line and wait for resume().
+			if (job.cancelled || this.stopped) return;
+			if (!this.pending.some((p) => p.path === path)) this.pending.unshift(job.stat);
+			this.paused = true;
+			return;
+		}
 		this.durations.push(this.now() - started);
 		if (this.durations.length > ETA_WINDOW) this.durations.shift();
 		this.done++;
@@ -246,8 +277,14 @@ export class ExtractQueue {
 	}
 
 	/** Settles on abort even when the extractor ignores the signal; a late result is dropped. */
-	private runAbortable(ex: Extractor, f: FileStat, signal: AbortSignal): Promise<string | null> {
-		return new Promise<string | null>((resolve) => {
+	private runAbortable(ex: Extractor, f: FileStat, signal: AbortSignal): Promise<string | null | typeof UNAVAILABLE> {
+		return new Promise<string | null | typeof UNAVAILABLE>((resolve) => {
+			const unavailable = (e: unknown) => {
+				if (signal.aborted) return resolve(null); // already settled by the abort
+				debugLog('extract queue: extractor unavailable', f.path, e);
+				this.error = e instanceof Error ? e.message : String(e);
+				resolve(UNAVAILABLE);
+			};
 			const onAbort = () => resolve(null);
 			if (signal.aborted) return onAbort();
 			signal.addEventListener('abort', onAbort, { once: true });
@@ -255,13 +292,15 @@ export class ExtractQueue {
 			try {
 				p = ex.run(f, signal);
 			} catch (e) {
-				debugLog('extract queue: extractor threw', f.path, e);
 				signal.removeEventListener('abort', onAbort);
+				if (isExtractorUnavailable(e)) return unavailable(e);
+				debugLog('extract queue: extractor threw', f.path, e);
 				return resolve(null);
 			}
 			p.then(
 				(t) => resolve(t),
 				(e) => {
+					if (isExtractorUnavailable(e)) return unavailable(e);
 					debugLog('extract queue: extractor failed', f.path, e);
 					resolve(null);
 				},

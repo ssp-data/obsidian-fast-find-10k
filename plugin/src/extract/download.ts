@@ -1,10 +1,11 @@
 // One-time download of the tesseract.js files (the only network access of the OCR feature).
 // Each file is checked against its pinned SHA-256 before it is kept; a present file whose hash
-// matches is never fetched again.
+// matches is never fetched again. A download is written to `<name>.tmp`, verified, then renamed,
+// so a crash never leaves a truncated file under the final name.
 import type { DataAdapter, requestUrl } from 'obsidian';
 import type { Asset } from './assets';
 
-export type AssetAdapter = Pick<DataAdapter, 'exists' | 'mkdir' | 'readBinary' | 'writeBinary' | 'remove'>;
+export type AssetAdapter = Pick<DataAdapter, 'exists' | 'mkdir' | 'readBinary' | 'writeBinary' | 'remove' | 'rename'>;
 type FetchFn = (req: { url: string; method: string; throw: boolean }) => Promise<{ status: number; arrayBuffer: ArrayBuffer }>;
 
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {
@@ -56,11 +57,15 @@ export async function ensureAssets(
 				await removeQuietly(adapter, path);
 				throw new Error(`OCR download failed: ${a.name}: SHA-256 mismatch`);
 			}
-			await adapter.writeBinary(path, data);
-			if (!(await matches(adapter, path, a))) {
-				await removeQuietly(adapter, path);
+			const tmp = `${path}.tmp`;
+			await removeQuietly(adapter, tmp);
+			await adapter.writeBinary(tmp, data);
+			if (!(await matches(adapter, tmp, a))) {
+				await removeQuietly(adapter, tmp);
 				throw new Error(`OCR download failed: ${a.name}: SHA-256 mismatch after write`);
 			}
+			await removeQuietly(adapter, path);
+			await adapter.rename(tmp, path);
 		}
 		done += a.bytes;
 		onProgress(done, total);

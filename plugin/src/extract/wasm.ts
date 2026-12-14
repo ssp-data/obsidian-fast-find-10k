@@ -1,18 +1,28 @@
 // tesseract.js fallback (desktop without native Tesseract, and mobile): OCR in Web Workers from
 // the files `ensureAssets` put into `<plugin dir>/ocr/`. Every file is handed to tesseract.js as a
 // Blob URL, and the worker's `fetch` is replaced so it can only reach those blobs: at run time
-// there is no network access and no IndexedDB cache (`cacheMethod: 'none'`).
+// there is no network access and no IndexedDB cache (`cacheMethod: 'none'`). Each file is checked
+// against its pinned size and SHA-256 when the extractor starts, and the blob is built from the
+// very bytes that were checked.
 import { createWorker as tjsCreateWorker, type Worker as TWorker } from 'tesseract.js';
 import type { DataAdapter } from 'obsidian';
 import { debugLog } from '../debug';
-import { CORE_FILE, TESSERACT_JS_VERSION, WASM_LANGS, WORKER_FILE, langFile } from './assets';
+import { CORE_ASSETS, CORE_FILE, TESSERACT_JS_VERSION, WASM_LANGS, WORKER_FILE, langAsset, langFile, type Asset } from './assets';
+import { sha256Hex } from './download';
 import type { FileStat } from './files';
 import { effectiveLangs } from './native';
-import type { Extractor } from './queue';
+import { ExtractorUnavailableError, type Extractor } from './queue';
 import { filterWords, type OcrWord } from './tsv';
 
 export type WasmAdapter = Pick<DataAdapter, 'exists' | 'readBinary'>;
 type CreateWorker = typeof tjsCreateWorker;
+export interface WasmDeps {
+	createWorker?: CreateWorker;
+	/** Pinned assets to verify against (tests); defaults to the real table. */
+	expected?: Asset[];
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** OEM 1: LSTM only, matching the LSTM-only core and language data. */
 const OEM_LSTM_ONLY = 1;
@@ -55,15 +65,33 @@ export async function wasmExtractor(
 	adapter: WasmAdapter,
 	langs: string,
 	workers: number,
-	createWorker: CreateWorker = tjsCreateWorker,
+	deps: WasmDeps = {},
 ): Promise<Extractor & { terminate(): Promise<void> }> {
+	const createWorker = deps.createWorker ?? tjsCreateWorker;
+	const expected = deps.expected ?? [...CORE_ASSETS, ...WASM_LANGS.map((l) => langAsset(l) as Asset)];
 	if (typeof WebAssembly !== 'object' || !WebAssembly.validate(SIMD_PROBE)) {
-		throw new Error('tesseract.js needs WebAssembly SIMD, which this device lacks');
+		throw new ExtractorUnavailableError('tesseract.js needs WebAssembly SIMD, which this device lacks');
 	}
 	const present: string[] = [];
 	for (const l of WASM_LANGS) if (await adapter.exists(`${dir}/${langFile(l)}`)) present.push(l);
-	if (!present.length) throw new Error('tesseract.js language data missing');
+	if (!present.length) throw new ExtractorUnavailableError('tesseract.js language data missing');
 	const effective = effectiveLangs(langs, present);
+
+	/** The file's bytes, only when they match the pinned size and hash. */
+	async function verified(name: string): Promise<ArrayBuffer> {
+		const a = expected.find((x) => x.name === name);
+		if (!a) throw new ExtractorUnavailableError(`tesseract.js: no pinned hash for ${name}`);
+		let data: ArrayBuffer;
+		try {
+			data = await adapter.readBinary(`${dir}/${name}`);
+		} catch (e) {
+			throw new ExtractorUnavailableError(`tesseract.js: ${name} missing (${message(e)})`);
+		}
+		if (data.byteLength !== a.bytes || (await sha256Hex(data)) !== a.sha256) {
+			throw new ExtractorUnavailableError(`tesseract.js: ${name} fails its SHA-256 check; download it again`);
+		}
+		return data;
+	}
 
 	const urls: string[] = [];
 	const blobUrl = (parts: BlobPart[], type: string) => {
@@ -71,30 +99,22 @@ export async function wasmExtractor(
 		urls.push(u);
 		return u;
 	};
-	const read = (name: string) => adapter.readBinary(`${dir}/${name}`);
+	const revoke = () => {
+		for (const u of urls.splice(0)) URL.revokeObjectURL(u);
+	};
 	let workerPath: string;
 	let corePath: string;
 	try {
 		const langUrls: Record<string, string> = {};
-		for (const l of effective.split('+')) langUrls[langFile(l)] = blobUrl([await read(langFile(l))], 'application/gzip');
-		workerPath = blobUrl([workerPrelude(langUrls), await read(WORKER_FILE)], 'application/javascript');
+		for (const l of effective.split('+')) langUrls[langFile(l)] = blobUrl([await verified(langFile(l))], 'application/gzip');
+		workerPath = blobUrl([workerPrelude(langUrls), await verified(WORKER_FILE)], 'application/javascript');
 		// The fragment ends the path in `.js`: tesseract.js then loads it as is (no feature probing,
 		// no file name appended); blob URLs ignore fragments.
-		corePath = `${blobUrl([await read(CORE_FILE)], 'application/javascript')}#${CORE_FILE}`;
+		corePath = `${blobUrl([await verified(CORE_FILE)], 'application/javascript')}#${CORE_FILE}`;
 	} catch (e) {
-		for (const u of urls) URL.revokeObjectURL(u);
+		revoke();
 		throw e;
 	}
-
-	const max = clampWasmWorkers(workers);
-	const all = new Set<TWorker>();
-	const idle: TWorker[] = [];
-	const waiters: ((w: TWorker | null) => void)[] = [];
-	let live = 0;
-	let closed = false;
-	let broken: unknown = null;
-	let onClose: () => void = () => {};
-	const closing = new Promise<null>((resolve) => (onClose = () => resolve(null)));
 
 	const spawn = () =>
 		createWorker(effective, OEM_LSTM_ONLY, {
@@ -108,6 +128,30 @@ export async function wasmExtractor(
 			legacyLang: false,
 			errorHandler: (e: unknown) => debugLog('tesseract.js worker error', e),
 		});
+
+	const max = clampWasmWorkers(workers);
+	const all = new Set<TWorker>();
+	const idle: TWorker[] = [];
+	const waiters: ((w: TWorker | null) => void)[] = [];
+	/** Wakes each running recognize when terminate() is called. */
+	const closers = new Set<() => void>();
+	let live = 0;
+	let closed = false;
+	let broken: unknown = null;
+
+	// One eager start, so a core that cannot load rejects here and not image by image.
+	try {
+		const first = await spawn();
+		all.add(first);
+		idle.push(first);
+		live = 1;
+	} catch (e) {
+		revoke();
+		throw new ExtractorUnavailableError(`tesseract.js worker failed to start: ${message(e)}`);
+	}
+
+	const unavailable = () =>
+		new ExtractorUnavailableError(closed ? 'tesseract.js extractor terminated' : `tesseract.js worker failed to start: ${message(broken)}`);
 
 	/** An idle worker, a new one when below the cap, else waits; null when closed or broken. */
 	async function acquire(): Promise<TWorker | null> {
@@ -126,7 +170,7 @@ export async function wasmExtractor(
 				return w;
 			} catch (e) {
 				live--;
-				broken = e; // missing or corrupt files: do not spawn again for every image
+				broken = e; // do not spawn again for every image
 				debugLog('tesseract.js worker failed to start', e);
 				wakeAll();
 				return null;
@@ -165,24 +209,24 @@ export async function wasmExtractor(
 		langs: effective,
 		async run(f: FileStat, signal: AbortSignal): Promise<string | null> {
 			if (signal.aborted) return null;
-			let image: Blob;
-			try {
-				image = new Blob([await adapter.readBinary(f.path)]); // tesseract.js decodes it
-			} catch (e) {
-				debugLog('wasm ocr: read failed', f.path, e);
-				return null;
-			}
 			const w = await acquire();
-			if (!w) return null;
+			if (!w) throw unavailable();
 			if (signal.aborted) {
 				release(w);
 				return null;
 			}
-			let onAbort: (() => void) | null = null;
-			const aborted = new Promise<null>((resolve) => {
-				onAbort = () => resolve(null);
-				signal.addEventListener('abort', onAbort, { once: true });
-			});
+			let image: Blob;
+			try {
+				image = new Blob([await adapter.readBinary(f.path)]); // read only once a worker is free
+			} catch (e) {
+				debugLog('wasm ocr: read failed', f.path, e);
+				release(w);
+				return null;
+			}
+			let wake: () => void = () => {};
+			const interrupted = new Promise<null>((resolve) => (wake = () => resolve(null)));
+			signal.addEventListener('abort', wake, { once: true });
+			closers.add(wake);
 			try {
 				const job = w.recognize(image, {}, { text: false, blocks: true }).then(
 					(r) => filterWords(resultWords(r.data)),
@@ -191,25 +235,29 @@ export async function wasmExtractor(
 						return null;
 					},
 				);
-				const out = await Promise.race([job, aborted, closing]);
-				if (closed) return null; // terminate() already ended this worker
-				if (signal.aborted) discard(w); // tesseract.js cannot cancel a recognize
-				else release(w);
-				return signal.aborted ? null : out;
+				const out = await Promise.race([job, interrupted]);
+				if (closed) throw unavailable(); // terminate() already ended this worker
+				if (signal.aborted) {
+					discard(w); // tesseract.js cannot cancel a recognize
+					return null;
+				}
+				release(w);
+				return out;
 			} finally {
-				if (onAbort) signal.removeEventListener('abort', onAbort);
+				signal.removeEventListener('abort', wake);
+				closers.delete(wake);
 			}
 		},
 		async terminate(): Promise<void> {
 			closed = true;
-			onClose();
+			for (const wake of closers) wake();
 			wakeAll();
 			const ws = [...all];
 			all.clear();
 			idle.length = 0;
 			live = 0;
 			await Promise.all(ws.map((w) => w.terminate().catch(() => {})));
-			for (const u of urls) URL.revokeObjectURL(u);
+			revoke();
 		},
 	};
 }
