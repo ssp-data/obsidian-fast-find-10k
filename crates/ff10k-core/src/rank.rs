@@ -856,6 +856,8 @@ fn score<'a>(
 fn cmp_scored(a: &Scored, b: &Scored) -> Ordering {
     a.tier
         .cmp(&b.tier)
+        // within a tier, image and PDF rows come after every note-kind row
+        .then(FileKind::of_path(&a.doc.path).is_extracted().cmp(&FileKind::of_path(&b.doc.path).is_extracted()))
         .then(a.fuzzy.cmp(&b.fuzzy))
         .then(b.score.total_cmp(&a.score))
         .then(a.ghost.is_some().cmp(&b.ghost.is_some()))

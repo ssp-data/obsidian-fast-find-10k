@@ -291,7 +291,7 @@ expect_in_top = ["Assets/IMG_20191011_183137.jpg"]
 
 [[case]]
 query = "lakehouse"
-expect_top = "Docs/whitepaper.pdf"
+expect_in_top = ["Docs/whitepaper.pdf"]
 expect_tier = 3
 
 [[case]]
@@ -301,3 +301,9 @@ expect_top = "Docs/whitepaper.pdf"
 [[case]]
 query = "zurich"
 expect_top = "Assets/IMG_20191011_183137.jpg"
+
+# Images and PDFs sort after every note within a tier, whatever the title factor does to the note.
+[[case]]
+query = "kafka"
+expect_in_top = ["Distributed Event Pipelines Handbook", "Assets/streaming-diagram.png"]
+expect_before = [["Distributed Event Pipelines Handbook", "Assets/streaming-diagram.png"]]
