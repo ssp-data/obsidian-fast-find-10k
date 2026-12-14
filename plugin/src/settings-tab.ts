@@ -21,6 +21,7 @@ const WEIGHT_NAMES: Record<keyof Weights, string> = {
 	path: 'Path segment',
 	body: 'Body',
 	property: 'Property (frontmatter)',
+	extracted: 'Image and PDF text',
 };
 
 const lines = (v: string) =>

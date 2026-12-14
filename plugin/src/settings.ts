@@ -36,6 +36,8 @@ export interface Keymap {
 	nextMatch: string;
 	prevMatch: string;
 	toggleMatchesOnly: string;
+	/** Show / hide the image and PDF rows. */
+	toggleImages: string;
 }
 
 export const DEFAULT_KEYMAP: Keymap = {
@@ -70,6 +72,7 @@ export const DEFAULT_KEYMAP: Keymap = {
 	nextMatch: 'Alt+N',
 	prevMatch: 'Alt+Shift+N | Alt+P',
 	toggleMatchesOnly: 'Ctrl+M',
+	toggleImages: 'Ctrl+I',
 };
 
 export interface FastFindSettings {
@@ -110,6 +113,16 @@ export interface FastFindSettings {
 	 * (80–130, default 100). Input bar, pills and footer keep the theme size; phones cap at
 	 * `MOBILE_FONT_SCALE_MAX` so the one-column layout keeps fitting. */
 	fontScale: number;
+	/** Parallel OCR jobs (1-16; the extractor clamps again by engine kind). */
+	ocrWorkers: number;
+	/** Tesseract language codes joined with `+` (`eng+deu`). */
+	ocrLanguages: string;
+	/** Path of the native `tesseract` binary ('' = look it up). */
+	tesseractPath: string;
+	/** Extraction paused by the user. */
+	ocrPaused: boolean;
+	/** Extract text layers of PDFs (also on mobile). */
+	pdfText: boolean;
 	debugByDefault: boolean;
 	logTimings: boolean;
 	keymap: Keymap;
@@ -128,6 +141,7 @@ export const DEFAULT_WEIGHTS: Weights = {
 	path: 15,
 	body: 10,
 	property: 25,
+	extracted: 8,
 };
 
 export const DEFAULT_SETTINGS: FastFindSettings = {
@@ -154,6 +168,11 @@ export const DEFAULT_SETTINGS: FastFindSettings = {
 	similarPanel: 'always',
 	ribbonIcon: true,
 	fontScale: 100,
+	ocrWorkers: 2,
+	ocrLanguages: 'eng',
+	tesseractPath: '',
+	ocrPaused: false,
+	pdfText: true,
 	debugByDefault: false,
 	logTimings: false,
 	keymap: { ...DEFAULT_KEYMAP },
@@ -184,6 +203,9 @@ const SIMILAR_PANEL_VALUES: readonly SimilarPanelSetting[] = ['always', 'desktop
 function oneOf<T extends string>(v: T, allowed: readonly T[], fallback: T): T {
 	return allowed.includes(v) ? v : fallback;
 }
+
+/** Tesseract codes joined with `+`: `eng`, `eng+deu`, `chi_sim`. */
+const OCR_LANGUAGES = /^[a-z_]{3,}(\+[a-z_]{3,})*$/;
 
 export const FONT_SCALE_MIN = 80;
 export const FONT_SCALE_MAX = 130;
@@ -226,6 +248,8 @@ export function mergeSettings(saved: unknown): FastFindSettings {
 	s.semanticMinSimilarity = clamp(s.semanticMinSimilarity, 0.3, 0.95, d.semanticMinSimilarity);
 	s.downrankFactor = clamp(s.downrankFactor, 0, 1, d.downrankFactor);
 	s.fontScale = clamp(s.fontScale, FONT_SCALE_MIN, FONT_SCALE_MAX, d.fontScale, true);
+	s.ocrWorkers = clamp(s.ocrWorkers, 1, 16, d.ocrWorkers, true);
+	if (!OCR_LANGUAGES.test(s.ocrLanguages)) s.ocrLanguages = d.ocrLanguages;
 	s.keymap = pick(DEFAULT_KEYMAP, src.keymap);
 	s.ignoredGlobs = [...s.ignoredGlobs];
 	s.downrankedFolders = [...s.downrankedFolders];

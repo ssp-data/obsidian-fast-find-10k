@@ -327,3 +327,18 @@ test('fontScale: default 100, clamped to 80–130, phones capped at 120', () => 
 	assert.equal(fontScaleFactor(90, true), 0.9);
 	assert.equal(fontScaleFactor(NaN, false), 1);
 });
+
+test('image and PDF text settings: defaults, clamping, language validation, keymap', () => {
+	const d = mergeSettings({});
+	assert.equal(d.weights.extracted, 8);
+	assert.deepEqual([d.ocrWorkers, d.ocrLanguages, d.tesseractPath, d.ocrPaused, d.pdfText], [2, 'eng', '', false, true]);
+	assert.equal(mergeSettings({ ocrWorkers: 99 }).ocrWorkers, 16);
+	assert.equal(mergeSettings({ ocrWorkers: 0 }).ocrWorkers, 1);
+	assert.equal(mergeSettings({ ocrWorkers: 2.6 }).ocrWorkers, 3);
+	assert.equal(mergeSettings({ ocrLanguages: 'eng+deu' }).ocrLanguages, 'eng+deu');
+	assert.equal(mergeSettings({ ocrLanguages: 'chi_sim+eng' }).ocrLanguages, 'chi_sim+eng');
+	for (const bad of ['', 'en', 'eng+', 'ENG', 'eng deu', 'eng+de', '+eng']) assert.equal(mergeSettings({ ocrLanguages: bad }).ocrLanguages, 'eng', bad);
+	assert.equal(DEFAULT_KEYMAP.toggleImages, 'Ctrl+I');
+	assert.equal(mergeSettings({}).keymap.toggleImages, 'Ctrl+I');
+	assert.equal(settingsToEngineConfig(d).weights.extracted, 8);
+});

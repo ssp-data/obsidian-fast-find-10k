@@ -407,6 +407,8 @@ export class FastFindModal extends Modal {
 			nextMatch: () => this.jumpMatch(1),
 			prevMatch: () => this.jumpMatch(-1),
 			toggleMatchesOnly: () => this.toggleMatchesOnly(),
+			// the pill and the filtering come with the image/PDF UI
+			toggleImages: () => undefined,
 			showHelp: () => this.toggleHelp(),
 			openAll: () => void this.openAll(),
 			toggleLanguages: () => this.toggleLanguages(),
