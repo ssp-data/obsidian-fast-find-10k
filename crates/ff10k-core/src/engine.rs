@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::canvas;
 use crate::index::{Index, UpsertProfile};
-use crate::query::Query;
+use crate::query::{FileKind, Query};
 use crate::similar::{similar_count_for, similar_for, similar_ids_for, SimilarHit, SimilarReason};
 use crate::vectors::{top, SemanticHit, VectorError, Vectors};
 use crate::rank::{rank, Extras, GhostSet};
@@ -181,6 +181,11 @@ impl Engine {
         self.similar_counts.get_mut().clear();
     }
 
+    /// Indexed and not an image or PDF (vectors and similar notes cover notes only).
+    fn is_note(&self, path: &str) -> bool {
+        self.index.id_of(path).is_some() && !FileKind::of_path(path).is_extracted()
+    }
+
     pub fn has_vectors(&self) -> bool {
         self.vectors.is_some()
     }
@@ -189,7 +194,7 @@ impl Engine {
     /// without vectors or on a dimension mismatch.
     pub fn semantic(&self, query_vec: &[f32], limit: usize, min_score: f32) -> Vec<SemanticHit> {
         let Some(v) = &self.vectors else { return Vec::new() };
-        let found = v.scan(query_vec, min_score, |p| self.index.id_of(p).is_some());
+        let found = v.scan(query_vec, min_score, |p| self.is_note(p));
         top(found, limit)
             .into_iter()
             .filter_map(|(p, score)| {
@@ -209,7 +214,7 @@ impl Engine {
         }
         let mut out = similar_for(&self.index, id, usize::MAX);
         if let Some((v, q)) = self.vectors.as_ref().and_then(|v| Some((v, v.get(path)?))) {
-            let found = v.scan(q, min_score, |p| p != path && self.index.id_of(p).is_some());
+            let found = v.scan(q, min_score, |p| p != path && self.is_note(p));
             for (p, cos) in top(found, SEMANTIC_NEIGHBOURS) {
                 if let Some(h) = out.iter_mut().find(|h| h.path == p) {
                     h.score = h.score.max(cos);
@@ -239,7 +244,7 @@ impl Engine {
             .into_iter()
             .filter_map(|i| self.index.get(i).map(|d| d.path.as_str()))
             .collect();
-        let sem = v.scan(q, self.config.similar_min_score, |p| p != path && self.index.id_of(p).is_some());
+        let sem = v.scan(q, self.config.similar_min_score, |p| p != path && self.is_note(p));
         (lexical.len() + top(sem, SEMANTIC_NEIGHBOURS).iter().filter(|(p, _)| !lexical.contains(p)).count()) as u32
     }
 
@@ -1452,5 +1457,35 @@ mod tests {
         e.upsert_extracted("a.png", 0.0, "see [[Target]] here");
         e.upsert("Target.md", 0.0, "the target note, with enough words to pass the short note rule, words words words words words");
         assert_eq!(e.index.backlinks(e.index.id_of("Target.md").unwrap()), 0);
+    }
+
+    #[test]
+    fn search_hides_extracted_when_off() {
+        let mut e = Engine::new();
+        e.upsert_extracted("Assets/shot.png", 0.0, "kafka topology");
+        e.upsert_extracted("Docs/kafka.pdf", 0.0, "other words");
+        e.upsert("Note.md", 0.0, "kafka in a note, with enough words to pass the short note rule, words words words words words");
+        let on = e.search("kafka", &opts());
+        assert_eq!(on.hits.len(), 3, "{:?}", titles(&on));
+        let off = e.search("kafka", &SearchOptions { extracted: false, ..opts() });
+        assert_eq!(titles(&off), ["Note"]);
+        let json: SearchOptions = serde_json::from_str(r#"{"mode":"all","limit":5,"nowSecs":0,"debug":false}"#).unwrap();
+        assert!(json.extracted);
+    }
+
+    #[test]
+    fn similar_count_ignores_images() {
+        let mut e = Engine::new();
+        e.upsert("Kafka Diagram.md", 0.0, "a note about the diagram, with enough words to pass the short note rule, words words words words");
+        e.upsert_extracted("Assets/Kafka Diagram.png", 0.0, "kafka diagram text");
+        e.upsert_extracted("Assets/Kafka Diagram copy.png", 0.0, "kafka diagram text");
+        let r = e.search("kafka diagram", &opts());
+        assert_eq!(hit(&r, "Kafka Diagram").unwrap().similar_count, 0);
+        assert!(e.similar("Kafka Diagram.md", 10, 0.0).is_empty());
+        assert!(e.similar("Assets/Kafka Diagram.png", 10, 0.0).is_empty());
+        // a vector for the image never makes it a neighbour
+        e.set_vectors(2, vec!["Kafka Diagram.md".into(), "Assets/Kafka Diagram.png".into()], vec![1.0, 0.0, 1.0, 0.0]).unwrap();
+        assert!(e.similar("Kafka Diagram.md", 10, 0.0).is_empty());
+        assert_eq!(hit(&e.search("kafka diagram", &opts()), "Kafka Diagram").unwrap().similar_count, 0);
     }
 }

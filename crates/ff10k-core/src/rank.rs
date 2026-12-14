@@ -149,11 +149,19 @@ pub struct SearchOptions {
     pub limit: usize,
     pub now_secs: f64,
     pub debug: bool,
+    /// Whether text extracted from images and PDFs is searched (the session toggle). Off drops
+    /// those docs before tiering.
+    #[serde(default = "default_true")]
+    pub extracted: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false }
+        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false, extracted: true }
     }
 }
 
@@ -889,6 +897,9 @@ fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
     }
     let mut cands = candidates(index, &units);
     apply_filters(index, query, &mut cands);
+    if !opts.extracted {
+        cands.retain(|d, _| index.get(*d).is_some_and(|doc| !FileKind::of_path(&doc.path).is_extracted()));
+    }
 
     let folders: Vec<String> = cfg
         .downranked_folders

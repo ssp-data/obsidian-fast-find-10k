@@ -197,7 +197,7 @@ impl RecallTally {
     }
 
     fn record(&mut self, engine: &Engine, query: &str, path: &str, title: &str) {
-        let opts = SearchOptions { mode: Mode::All, limit: 10, now_secs: now_secs(), debug: false };
+        let opts = SearchOptions { mode: Mode::All, limit: 10, now_secs: now_secs(), debug: false, ..SearchOptions::default() };
         let r = engine.search(query, &opts);
         self.queries += 1;
         self.micros.push(r.elapsed_us);
@@ -303,6 +303,7 @@ fn main() -> Result<()> {
                 limit,
                 now_secs: now_secs(),
                 debug,
+                ..SearchOptions::default()
             };
             let r = engine.search(&query, &opts);
             println!("{} hits shown, {} candidates, {} docs, {} us", r.hits.len(), r.candidates, r.total_docs, r.elapsed_us);
