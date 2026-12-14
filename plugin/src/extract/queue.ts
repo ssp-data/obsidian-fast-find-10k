@@ -99,6 +99,7 @@ export class ExtractQueue {
 		if (job) {
 			job.cancelled = true;
 			job.controller.abort();
+			this.jobs.delete(path); // detached: the same path may be enqueued again at once
 		}
 		this.opts.store.remove(path);
 		this.opts.onRemove(path);
@@ -106,7 +107,7 @@ export class ExtractQueue {
 	}
 
 	rename(oldPath: string, newPath: string): void {
-		for (const p of this.pending) if (p.path === oldPath) p.path = newPath;
+		this.pending = this.pending.map((p) => (p.path === oldPath ? { ...p, path: newPath } : p));
 		const job = this.jobs.get(oldPath);
 		if (job) {
 			this.jobs.delete(oldPath);
@@ -139,7 +140,11 @@ export class ExtractQueue {
 		for (const j of this.jobs.values()) j.controller.abort();
 		await Promise.all([...this.inflight]);
 		this.clearTimer();
-		await this.opts.store.flush();
+		try {
+			await this.opts.store.flush();
+		} catch (e) {
+			debugLog('extract queue: flush failed', e);
+		}
 		this.emit();
 	}
 
@@ -212,7 +217,7 @@ export class ExtractQueue {
 		}, this.opts.timeoutMs);
 		let text: string | null = null;
 		try {
-			text = await ex.run(start, job.controller.signal);
+			text = await this.runAbortable(ex, start, job.controller.signal);
 		} catch (e) {
 			debugLog('extract queue: extractor threw', start.path, e);
 		}
@@ -240,6 +245,30 @@ export class ExtractQueue {
 		else this.finish(cur, 'ok', text, ex.id, ex.langs ?? '');
 	}
 
+	/** Settles on abort even when the extractor ignores the signal; a late result is dropped. */
+	private runAbortable(ex: Extractor, f: FileStat, signal: AbortSignal): Promise<string | null> {
+		return new Promise<string | null>((resolve) => {
+			const onAbort = () => resolve(null);
+			if (signal.aborted) return onAbort();
+			signal.addEventListener('abort', onAbort, { once: true });
+			let p: Promise<string | null>;
+			try {
+				p = ex.run(f, signal);
+			} catch (e) {
+				debugLog('extract queue: extractor threw', f.path, e);
+				signal.removeEventListener('abort', onAbort);
+				return resolve(null);
+			}
+			p.then(
+				(t) => resolve(t),
+				(e) => {
+					debugLog('extract queue: extractor failed', f.path, e);
+					resolve(null);
+				},
+			).finally(() => signal.removeEventListener('abort', onAbort));
+		});
+	}
+
 	private finish(f: FileStat, status: Status, text: string, engine: string, langs: string): void {
 		const store = this.opts.store;
 		const prev = store.get(f.path);
@@ -254,7 +283,7 @@ export class ExtractQueue {
 	private flushNow(): void {
 		this.clearTimer();
 		this.unflushed = 0;
-		void this.opts.store.flush();
+		this.opts.store.flush().catch((e) => debugLog('extract queue: flush failed', e));
 	}
 
 	private clearTimer(): void {

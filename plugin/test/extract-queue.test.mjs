@@ -235,3 +235,57 @@ test('flush after 50 results; ETA null until 3 jobs done', async () => {
 	assert.notEqual(q.status().etaSec, null);
 	await q.stop();
 });
+
+test('extractor ignoring the signal: timeout frees the slot, next job runs, stop resolves', async () => {
+	const ex = { kind: 'image', id: 'ocr', run: (f) => (f.path === 'hang.png' ? new Promise(() => {}) : Promise.resolve('fine')) };
+	const { q, store, files } = mk({ extractors: [ex], timeoutMs: 20, concurrency: 1 });
+	for (const f of [st('hang.png', 5), st('next.png', 4)]) files.set(f.path, f);
+	q.enqueue([...files.values()]);
+	await until(() => store.m.size === 2);
+	assert.equal(store.get('hang.png').status, 'failed');
+	assert.equal(store.get('next.png').status, 'ok');
+	q.enqueue([st('hang2.png', 9)]);
+	files.set('hang2.png', st('hang2.png', 9));
+	ex.run = () => new Promise(() => {});
+	await tick();
+	await Promise.race([q.stop(), tick(500).then(() => { throw new Error('stop hung'); })]);
+});
+
+test('forget then re-create during a running job: re-extracted', async () => {
+	let runs = 0;
+	const ex = { kind: 'image', id: 'ocr', run: async () => { runs++; await tick(15); return 'v' + runs; } };
+	const { q, store, files } = mk({ extractors: [ex], concurrency: 1 });
+	files.set('a.png', st('a.png', 1));
+	q.enqueue([st('a.png', 1)]);
+	await tick(2);
+	q.forget('a.png');
+	files.set('a.png', st('a.png', 2));
+	q.enqueue([st('a.png', 2)]);
+	await until(() => store.get('a.png')?.mtime === 2);
+	assert.equal(runs, 2);
+	await q.stop();
+});
+
+test('rename does not mutate the caller FileStat', async () => {
+	const { q } = mk({ extractors: [{ kind: 'image', id: 'ocr', run: async () => 'x' }], concurrency: 1 });
+	q.pause();
+	const f = st('a.png');
+	q.enqueue([f]);
+	q.rename('a.png', 'b.png');
+	assert.equal(f.path, 'a.png');
+	await q.stop();
+});
+
+test('setConcurrency 1 -> 3 while queued runs up to 3 in flight', async () => {
+	let cur = 0, max = 0;
+	const ex = { kind: 'image', id: 'ocr', run: async () => { cur++; max = Math.max(max, cur); await tick(20); cur--; return 'x'; } };
+	const { q, store, files } = mk({ extractors: [ex], concurrency: 1 });
+	const fs = Array.from({ length: 6 }, (_, i) => st(`i${i}.png`, i + 1));
+	fs.forEach((f) => files.set(f.path, f));
+	q.enqueue(fs);
+	assert.equal(max, 1);
+	q.setConcurrency(3);
+	await until(() => store.m.size === 6);
+	assert.equal(max, 3);
+	await q.stop();
+});
