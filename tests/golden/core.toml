@@ -1,3 +1,5 @@
+extracted = "fixtures/extracted.json"
+
 # Golden queries against fixtures/vault (spec §12).
 # A name matches a hit when it equals the hit's title or the hit's path ends with it.
 # expect_in_top = within the first 5 hits; expect_similar_count = exact, hit anywhere in the page;
@@ -261,3 +263,41 @@ expect_tier = 1
 query = "lodz aebleskiver"
 expect_top = "Søren Kierkegaard"
 expect_tier = 3
+
+# Text extracted from images and PDFs (fixtures/extracted.json): content tier, never title.
+[[case]]
+query = "streaming topology"
+expect_top = "Assets/streaming-diagram.png"
+expect_tier = 3
+
+[[case]]
+query = "kafka"
+expect_in_top = ["Streaming", "Assets/streaming-diagram.png"]
+expect_before = [["Streaming", "Assets/streaming-diagram.png"]]
+
+[[case]]
+query = "IMG_20191011"
+expect_top = "Assets/IMG_20191011_183137.jpg"
+expect_tier = 3
+
+[[case]]
+query = "type:image kafka"
+expect_top = "Assets/streaming-diagram.png"
+must_not_appear = ["Streaming", "Docs/whitepaper.pdf"]
+
+[[case]]
+query = "invoice"
+expect_in_top = ["Assets/IMG_20191011_183137.jpg"]
+
+[[case]]
+query = "lakehouse"
+expect_top = "Docs/whitepaper.pdf"
+expect_tier = 3
+
+[[case]]
+query = "type:pdf lakehouse"
+expect_top = "Docs/whitepaper.pdf"
+
+[[case]]
+query = "zurich"
+expect_top = "Assets/IMG_20191011_183137.jpg"

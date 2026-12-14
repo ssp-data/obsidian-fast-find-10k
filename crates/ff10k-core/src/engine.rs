@@ -105,6 +105,13 @@ impl Engine {
         self.similar_counts.get_mut().clear();
     }
 
+    /// Indexes an image or PDF by path from its extracted text (OCR / PDF text layer). The file
+    /// name is searched as Path only, the text as the Extracted field; no links, so no backlinks.
+    pub fn upsert_extracted(&mut self, path: &str, mtime: f64, text: &str) {
+        self.index.upsert_extracted(path, mtime, text);
+        self.similar_counts.get_mut().clear();
+    }
+
     /// `upsert`, adding each phase's wall time to `prof` (dev profiling: `ff10k profile`).
     pub fn upsert_profiled(&mut self, path: &str, mtime: f64, text: &str, prof: &mut UpsertProfile) {
         self.index.upsert_note_profiled(path, mtime, text, prof);
@@ -1404,5 +1411,46 @@ mod tests {
         assert_eq!(kinds("type:base type:canvas coffee"), ["Coffee Beans Base", "Coffee Map"]);
         assert_eq!(kinds("type:base"), ["Coffee Beans Base"]);
         assert_eq!(kinds("coffee").len(), 4);
+    }
+
+    #[test]
+    fn extracted_docs_are_content_tier_only() {
+        let mut e = Engine::new();
+        e.upsert_extracted("Assets/Kafka diagram.png", 5.0, "Source sink topology\nsecond line");
+        e.upsert_extracted("Docs/whitepaper.pdf", 5.0, "lakehouse");
+        e.upsert("Plain.md", 0.0, "unrelated note, with enough words to pass the short note rule, words words words words words words");
+        // the file name is a Path hit: tier 3, never the title tiers
+        let r = e.search("kafka", &opts());
+        let h = hit(&r, "Kafka diagram.png").unwrap();
+        assert_eq!((h.tier, h.badge), (3, Field::Path));
+        // fuzzy typo in the file name must not reach the title tier either
+        assert!(e.search("kafca", &opts()).hits.iter().all(|h| h.tier > 2));
+        let r = e.search("topology", &opts());
+        let h = hit(&r, "Kafka diagram.png").unwrap();
+        assert_eq!((h.tier, h.badge), (3, Field::Extracted));
+        assert!(h.excerpt.as_ref().unwrap().text.contains("sink topology"));
+        // a one-word text is not hit by the short-note factor
+        let one = e.search("lakehouse", &opts()).hits[0].score;
+        assert!(one > 7.0, "{one}");
+        assert_eq!(e.doc_text("Docs/whitepaper.pdf"), Some("lakehouse"));
+        // multi-term and phrase queries reach the text too
+        assert_eq!(hit(&e.search("source topology", &opts()), "Kafka diagram.png").map(|h| h.tier), Some(3));
+        assert_eq!(hit(&e.search("\"sink topology\"", &opts()), "Kafka diagram.png").map(|h| h.tier), Some(3));
+        // a re-upsert replaces the text; remove and rename follow the path
+        e.upsert_extracted("Assets/Kafka diagram.png", 6.0, "new words");
+        assert!(hit(&e.search("topology", &opts()), "Kafka diagram.png").is_none());
+        assert!(e.rename("Assets/Kafka diagram.png", "Assets/Renamed.png"));
+        let r = e.search("words", &opts());
+        assert_eq!(hit(&r, "Renamed.png").map(|h| h.tier), Some(3));
+        assert!(e.remove("Assets/Renamed.png"));
+        assert!(hit(&e.search("words", &opts()), "Renamed.png").is_none());
+    }
+
+    #[test]
+    fn extracted_docs_have_no_links() {
+        let mut e = Engine::new();
+        e.upsert_extracted("a.png", 0.0, "see [[Target]] here");
+        e.upsert("Target.md", 0.0, "the target note, with enough words to pass the short note rule, words words words words words");
+        assert_eq!(e.index.backlinks(e.index.id_of("Target.md").unwrap()), 0);
     }
 }

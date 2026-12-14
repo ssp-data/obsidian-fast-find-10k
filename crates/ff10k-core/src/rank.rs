@@ -361,6 +361,11 @@ fn class(f: Field) -> u8 {
     }
 }
 
+/// Fields holding running text, with token positions into the body lines.
+fn is_text(f: Field) -> bool {
+    matches!(f, Field::Body | Field::Extracted)
+}
+
 fn is_heading(f: Field) -> bool {
     class(f) == 2
 }
@@ -683,7 +688,7 @@ fn proximity(units: &[Unit], slots: &Slots) -> f32 {
         .map(|&(u, s)| {
             unit_hits(u, s)
                 .iter()
-                .find(|h| h.field == Field::Body && !h.positions.is_empty())
+                .find(|h| is_text(h.field) && !h.positions.is_empty())
                 .map(|h| h.positions.as_slice())
         })
         .collect();
@@ -820,7 +825,7 @@ fn score<'a>(
     if downranked(index.path_norm(id).unwrap_or(""), folders) {
         penalty *= cfg.downrank_factor;
     }
-    if doc.word_count < SHORT_NOTE_WORDS && !exact_title {
+    if doc.word_count < SHORT_NOTE_WORDS && !exact_title && !FileKind::of_path(&doc.path).is_extracted() {
         penalty *= SHORT_NOTE_FACTOR;
     }
     let frecency = extras.frecency(&doc.path, now_secs) * FRECENCY_WEIGHT;
@@ -1078,7 +1083,7 @@ fn word_matches(tok: &str, words: &[(String, bool)]) -> bool {
 /// whole body.
 fn body_context(index: &Index, s: &Scored, units: &[Unit]) -> Option<(Excerpt, u32)> {
     let (ui, pos) = units.iter().zip(&s.slots).enumerate().find_map(|(i, (u, &sl))| {
-        let h = unit_hits(u, sl).iter().find(|h| h.field == Field::Body)?;
+        let h = unit_hits(u, sl).iter().find(|h| is_text(h.field))?;
         Some((i, *h.positions.first()?))
     })?;
     let w = index.body_window(s.id, pos, EXCERPT_RADIUS + 4)?;

@@ -10,7 +10,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::doc::{Doc, Field};
-use crate::markdown::{body_line, extract_note, title_and_segments};
+use crate::markdown::{body_line, extract_note, extracted_doc, title_and_segments};
+use crate::query::FileKind;
 use crate::normalize::{normalize, strip_symbols};
 use crate::similar::{word_spans, TitleKeys};
 use crate::tokenize::{for_each_token_at, for_each_token_with, Scratch, Token};
@@ -158,6 +159,10 @@ struct Record {
     line_pos: Vec<u32>,
 }
 
+fn is_extracted(path: &str) -> bool {
+    FileKind::of_path(path).is_extracted()
+}
+
 /// Where a record's body lines come from.
 enum BodySrc {
     /// `doc.body` as given (`upsert`).
@@ -186,6 +191,7 @@ impl Record {
     fn full_doc(&self) -> Cow<'_, Doc> {
         match &self.body {
             BodySrc::Kept => Cow::Borrowed(&self.doc),
+            BodySrc::Text(_) if is_extracted(&self.doc.path) => Cow::Owned(extracted_doc(&self.doc.path, &self.text, self.doc.mtime).0),
             BodySrc::Text(_) => Cow::Owned(extract_note(&self.doc.path, &self.text, self.doc.mtime).0),
         }
     }
@@ -215,11 +221,13 @@ struct Keys {
 impl Keys {
     fn of(doc: &Doc) -> Keys {
         let title_key = normalize(&doc.title);
+        // an extracted doc's file name is not a title: no near-duplicate / unmatched-word keys
+        let sim_title = if is_extracted(&doc.path) { "" } else { doc.title.as_str() };
         let path_key = normalize(stem(&doc.path));
         Keys {
             path_norm: normalize(&strip_symbols(&doc.path)),
             path_key: (path_key != title_key).then_some(path_key),
-            sim: TitleKeys::of(&doc.title),
+            sim: TitleKeys::of(sim_title),
             aliases: doc
                 .aliases
                 .iter()
@@ -339,7 +347,11 @@ struct Derived {
 fn derive(doc: &Doc) -> Derived {
     let mut scratch = Scratch::default();
     let mut maps: Vec<TermMap> = (0..FIELDS.len()).map(|_| TermMap::default()).collect();
-    add_tokens(&mut maps[fidx(Field::Title)], &strip_symbols(&doc.title), None, &mut scratch);
+    // An image's or PDF's file name is searched as Path only (never Title), its text as Extracted.
+    let extracted = is_extracted(&doc.path);
+    if !extracted {
+        add_tokens(&mut maps[fidx(Field::Title)], &strip_symbols(&doc.title), None, &mut scratch);
+    }
     for a in &doc.aliases {
         add_tokens(&mut maps[fidx(Field::Alias)], a, None, &mut scratch);
     }
@@ -372,7 +384,7 @@ fn derive(doc: &Doc) -> Derived {
         let text = format!("{} {}", p.key, p.values.join(" "));
         add_tokens(&mut maps[fidx(Field::Property)], &text, Some(i), &mut scratch);
     }
-    let body = &mut maps[fidx(Field::Body)];
+    let body = &mut maps[fidx(if extracted { Field::Extracted } else { Field::Body })];
     let (mut i, mut pos) = (0, 0);
     let mut line_pos = Vec::with_capacity(doc.body_line_src.len());
     // Line by line (same tokens and positions as the whole body), recording each line's start.
@@ -406,6 +418,12 @@ impl Index {
 
     /// Insert or replace a note by path from its raw text: extracts the doc, keeps the raw text
     /// for previews, and rebuilds body lines from it on demand instead of storing the body.
+    /// Insert or replace an image or PDF by path from its extracted text (OCR / text layer).
+    pub fn upsert_extracted(&mut self, path: &str, mtime: f64, text: &str) -> DocId {
+        let (doc, src) = extracted_doc(path, text, mtime);
+        self.upsert_inner(doc, text.to_owned(), Some(src), None)
+    }
+
     pub fn upsert_note(&mut self, path: &str, mtime: f64, text: &str) -> DocId {
         let (doc, src) = extract_note(path, text, mtime);
         self.upsert_inner(doc, text.to_owned(), Some(src), None)
@@ -533,10 +551,16 @@ impl Index {
         let Some(&id) = self.path_to_id.get(old) else { return false };
         self.unindex(id);
         let rec = self.records[id as usize].as_mut().unwrap();
-        let (title, segs) = title_and_segments(new);
+        if is_extracted(new) && is_extracted(old) {
+            let (doc, _) = extracted_doc(new, "", rec.doc.mtime);
+            rec.doc.title = doc.title;
+            rec.doc.path_segments = doc.path_segments;
+        } else {
+            let (title, segs) = title_and_segments(new);
+            rec.doc.title = title;
+            rec.doc.path_segments = segs;
+        }
         rec.doc.path = new.to_string();
-        rec.doc.title = title;
-        rec.doc.path_segments = segs;
         rec.keys = Keys::of(&rec.doc);
         let doc = rec.full_doc().into_owned();
         self.index(id, &doc);
@@ -677,6 +701,9 @@ impl Index {
             for (id, rec) in self.records.iter().enumerate() {
                 let Some(rec) = rec else { continue };
                 let id = id as DocId;
+                if field == Field::Title && is_extracted(&rec.doc.path) {
+                    continue;
+                }
                 match field {
                     Field::Title => out.push((id, 0, normalize(&strip_symbols(&rec.doc.title)))),
                     Field::Alias => {
