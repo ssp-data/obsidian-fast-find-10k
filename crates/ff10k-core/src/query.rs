@@ -35,6 +35,8 @@ pub enum FileKind {
     Base,
     Canvas,
     Drawing,
+    Image,
+    Pdf,
 }
 
 impl FileKind {
@@ -46,8 +48,15 @@ impl FileKind {
             "base" | "bases" => Some(FileKind::Base),
             "canvas" | "canvases" => Some(FileKind::Canvas),
             "drawing" | "drawings" | "excalidraw" => Some(FileKind::Drawing),
+            "image" | "images" => Some(FileKind::Image),
+            "pdf" | "pdfs" => Some(FileKind::Pdf),
             _ => None,
         }
+    }
+
+    /// Image and PDF docs carry OCR / text-layer text, not note content.
+    pub fn is_extracted(self) -> bool {
+        matches!(self, FileKind::Image | FileKind::Pdf)
     }
 
     /// The kind of a vault path (`.excalidraw.md` counts as a drawing, not a note).
@@ -59,11 +68,18 @@ impl FileKind {
             FileKind::Canvas
         } else if p.ends_with(".excalidraw") || p.ends_with(".excalidraw.md") {
             FileKind::Drawing
+        } else if p.ends_with(".pdf") {
+            FileKind::Pdf
+        } else if p.rsplit_once('.').is_some_and(|(_, e)| IMAGE_EXTS.contains(&e)) {
+            FileKind::Image
         } else {
             FileKind::Note
         }
     }
 }
+
+/// Image extensions whose text is extracted (lowercase, no dot). SVG is out of scope.
+pub const IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"];
 
 /// Full normalized compound of a word, or None when it has no letter/digit.
 fn compound(word: &str) -> Option<String> {
@@ -226,6 +242,17 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_and_pdf_kinds() {
+        assert_eq!(FileKind::of_path("a/Shot.PNG"), FileKind::Image);
+        assert_eq!(FileKind::of_path("a/x.webp"), FileKind::Image);
+        assert_eq!(FileKind::of_path("a/doc.pdf"), FileKind::Pdf);
+        assert_eq!(FileKind::of_path("a/x.svg"), FileKind::Note);
+        assert_eq!(FileKind::parse("images"), Some(FileKind::Image));
+        assert_eq!(FileKind::parse("pdf"), Some(FileKind::Pdf));
+        assert!(FileKind::Pdf.is_extracted() && !FileKind::Note.is_extracted());
+    }
 
     #[test]
     fn plain_terms() {

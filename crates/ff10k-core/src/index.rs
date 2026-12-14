@@ -130,7 +130,7 @@ impl PostingList {
     }
 }
 
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 11] = [
     Field::Title,
     Field::Alias,
     Field::H1,
@@ -141,6 +141,7 @@ const FIELDS: [Field; 10] = [
     Field::Path,
     Field::Body,
     Field::Property,
+    Field::Extracted,
 ];
 
 fn fidx(f: Field) -> usize {
@@ -238,7 +239,7 @@ pub struct Index {
     records: Vec<Option<Record>>,
     free: Vec<DocId>,
     path_to_id: HashMap<String, DocId>,
-    dicts: [Dict; 10],
+    dicts: [Dict; 11],
     /// normalized link target -> number of links with that target.
     link_counts: HashMap<String, u32>,
     /// Docs per normalized property key, for the `[key]` / `[key:value]` filters' fallback.

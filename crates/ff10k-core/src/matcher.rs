@@ -66,7 +66,7 @@ fn default_fuzzy_min_quality() -> f32 {
 /// below a prefix hit.
 const QUALITY_FACTOR: f32 = 0.9;
 
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 11] = [
     Field::Title,
     Field::Alias,
     Field::H1,
@@ -77,6 +77,7 @@ const FIELDS: [Field; 10] = [
     Field::Path,
     Field::Body,
     Field::Property,
+    Field::Extracted,
 ];
 
 /// Fields that have normalized strings: fuzzy targets and the ones that carry `char_ranges`.
