@@ -136,6 +136,34 @@ export class ExtractedStore {
 		return this.enqueue(() => this.doFlush());
 	}
 
+	/**
+	 * Folds entries another device flushed (arrived through sync) into the live map: new paths
+	 * and newer `extractedAt` win, local removals stay. Returns the changed paths. Never throws,
+	 * never writes or moves the file.
+	 */
+	async refresh(): Promise<string[]> {
+		const changed: string[] = [];
+		await this.enqueue(async () => {
+			try {
+				if (!(await this.adapter.exists(this.path))) return;
+				const disk = parse(await this.adapter.read(this.path));
+				if (!disk) return;
+				for (const [p, e] of disk) {
+					if (this.removed.has(p)) continue;
+					const cur = this.map.get(p);
+					if (!cur || e.extractedAt > cur.extractedAt) {
+						this.map.set(p, e);
+						changed.push(p);
+					}
+				}
+				this.unreadable = false; // readable now: a flush may replace it again
+			} catch (e) {
+				debugLog('extracted store: refresh failed', e);
+			}
+		});
+		return changed;
+	}
+
 	/** "Re-run OCR": drops every entry, on disk too (no merge). */
 	clear(): Promise<void> {
 		return this.enqueue(() => this.doClear());

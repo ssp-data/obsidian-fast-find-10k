@@ -48,7 +48,10 @@ function fakeIndexer(done = false) {
 			this.status = { ...this.status, done };
 			for (const cb of listeners) cb(this.status);
 		},
-		isExcludedFile: (p) => p.startsWith('.') || p.includes('/.') || p.startsWith('Private/'),
+		excl: ['Private/'],
+		isExcludedFile(p) {
+			return p.startsWith('.') || p.includes('/.') || this.excl.some((x) => p.startsWith(x));
+		},
 		sink: null,
 		setExtractSink(s) {
 			this.sink = s;
@@ -96,13 +99,16 @@ function mk(over = {}) {
 		saveSettings: async () => void saved.push(JSON.parse(JSON.stringify(settings))),
 	};
 	const engine = {
+		docs: new Map(),
 		upserts: [],
 		removes: [],
 		upsertExtracted(docs) {
 			this.upserts.push(...docs.map((d) => ({ ...d })));
+			for (const d of docs) this.docs.set(d.path, d.text);
 		},
 		remove(paths) {
 			this.removes.push(...paths);
+			for (const p of paths) this.docs.delete(p);
 		},
 	};
 	const ran = [];
@@ -338,4 +344,99 @@ test('without app local storage the flag falls back to window.localStorage per a
 	setOcrEnabled(app, false);
 	assert.equal(isOcrEnabled(app), false);
 	delete globalThis.localStorage;
+});
+
+test('an excluded file keeps its stored text; lifting the exclusion brings it back without OCR', async () => {
+	const h = mk({ indexDone: true, disk: { [STORE]: storeFile({ 'Att/a.png': ent(), 'b.png': ent({ text: 'bee' }) }) }, files: [img('Att/a.png'), img('b.png')] });
+	setOcrEnabled(h.app, true);
+	await h.svc.start();
+	assert.ok(h.engine.docs.has('Att/a.png'));
+	// ignore glob added → rebuild (engine cleared) → done
+	h.indexer.excl.push('Att/');
+	h.engine.docs.clear();
+	h.indexer.set(false);
+	h.indexer.set(true);
+	await until(() => h.engine.docs.has('b.png'));
+	await tick(20);
+	assert.ok(!h.engine.docs.has('Att/a.png'), 'excluded: out of the engine');
+	await h.svc.stop();
+	assert.ok(JSON.parse(h.disk.get(STORE)).entries['Att/a.png'], 'kept in the store after flush');
+	// the exclusion is lifted on the next start
+	const h2 = mk({ indexDone: true, disk: Object.fromEntries(h.disk), files: [img('Att/a.png'), img('b.png')] });
+	setOcrEnabled(h2.app, true);
+	await h2.svc.start();
+	await tick(20);
+	assert.equal(h2.engine.docs.get('Att/a.png'), 'stored text');
+	assert.deepEqual(h2.ran, [], 'no extractor call');
+	await h2.svc.stop();
+	setOcrEnabled(h.app, false);
+});
+
+test('un-excluding by a rename pushes the matching stored entry without OCR', async () => {
+	const h = mk({ indexDone: true, disk: { [STORE]: storeFile({ 'Private/a.png': ent() }) }, files: [img('Private/a.png')] });
+	setOcrEnabled(h.app, true);
+	await h.svc.start();
+	await tick(20);
+	assert.ok(!h.engine.docs.has('Private/a.png'));
+	h.files.delete('Private/a.png');
+	h.files.set('Docs/a.png', img('Docs/a.png'));
+	h.svc.onVaultEvent('upsert', 'Docs/a.png', 'Private/a.png');
+	assert.equal(h.engine.docs.get('Docs/a.png'), 'stored text');
+	await tick(20);
+	assert.deepEqual(h.ran, []);
+	await h.svc.stop();
+});
+
+test('phone (OCR off): a not-yet-synced image keeps its entry; when the file arrives its text is pushed', async () => {
+	const h = mk({ indexDone: true, isDesktop: false, disk: { [STORE]: storeFile({ 'late.png': ent({ text: 'from desktop' }) }) }, files: [] });
+	await h.svc.start();
+	assert.ok(!h.engine.docs.has('late.png'), 'gone file not in the engine');
+	await h.svc.stop();
+	assert.ok(JSON.parse(h.disk.get(STORE)).entries['late.png'], 'entry kept by a non-producing device');
+	const h2 = mk({ indexDone: true, isDesktop: false, disk: Object.fromEntries(h.disk), files: [] });
+	await h2.svc.start();
+	h2.files.set('late.png', img('late.png', 2000)); // sync gave it another mtime
+	h2.svc.onVaultEvent('upsert', 'late.png');
+	assert.equal(h2.engine.docs.get('late.png'), 'from desktop');
+	assert.deepEqual(h2.ran, []);
+	await h2.svc.stop();
+});
+
+test('entries another device flushed are picked up on modal open, at most once per 30 s', async () => {
+	const h = mk({ indexDone: true, isDesktop: false, disk: { [STORE]: storeFile({}) }, files: [img('x.png'), img('y.png')] });
+	await h.svc.start();
+	assert.equal(h.engine.docs.size, 0);
+	h.disk.set(STORE, storeFile({ 'x.png': ent({ text: 'synced x', extractedAt: 5 }) }));
+	h.svc.pauseForSearch(true);
+	h.svc.pauseForSearch(false);
+	await until(() => h.engine.docs.has('x.png'));
+	h.disk.set(STORE, storeFile({ 'x.png': ent({ text: 'synced x', extractedAt: 5 }), 'y.png': ent({ text: 'synced y', extractedAt: 6 }) }));
+	h.svc.pauseForSearch(true);
+	await tick(20);
+	assert.ok(!h.engine.docs.has('y.png'), 'throttled');
+	await h.svc.refreshStore(true);
+	assert.equal(h.engine.docs.get('y.png'), 'synced y');
+	await h.svc.stop();
+});
+
+test('mobile without an engine: the hint offers only the download', async () => {
+	const h = mk({ indexDone: true, isDesktop: false, wasmPresent: false, files: [] });
+	setOcrEnabled(h.app, true);
+	await h.svc.start();
+	assert.match(h.svc.status.error, /^Download the built-in OCR/);
+	await h.svc.stop();
+	setOcrEnabled(h.app, false);
+});
+
+test('two download clicks share one download', async () => {
+	const h = mk({ indexDone: true, files: [] });
+	let n = 0;
+	h.svc.deps.ensureAssets = async () => {
+		n++;
+		await tick(10);
+	};
+	await h.svc.start();
+	await Promise.all([h.svc.ensureWasmAssets(() => {}), h.svc.ensureWasmAssets(() => {})]);
+	assert.equal(n, 1);
+	await h.svc.stop();
 });
