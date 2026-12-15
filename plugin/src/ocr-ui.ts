@@ -5,7 +5,7 @@ import { wasmAssets } from './extract/assets';
 import type { EngineProbe, ExtractStatus } from './extract';
 
 export const MOBILE_WARNING =
-	'OCR on a phone can take hours, drains the battery and heats the device. Text from your desktop arrives through sync without this.';
+	"OCR on a phone can take hours, drains the battery and heats the device. Text read on another device shows up here only if your sync copies the plugin folder's extracted-text.json (for example Syncthing, iCloud or Git). Obsidian Sync may copy only a plugin's own files, not this one.";
 
 export const INSTALL_HINT = 'Install Tesseract (for example `pacman -S tesseract tesseract-data-eng` or `brew install tesseract`) for faster OCR without a download.';
 

@@ -37,6 +37,11 @@ test('every OCR setting has a definition; the weight appears once with max 30', 
 	for (const n of ['OCR engine', 'OCR progress', 'Re-run OCR']) assert.ok(defs.some((d) => d.name === n), n);
 	const heads = tab().getSettingDefinitions().filter((g) => g.type === 'group').map((g) => g.heading);
 	assert.ok(heads.includes('Image and PDF text'));
+	const enable = defs.find((d) => d.control?.key === 'ocrEnabled');
+	assert.equal(enable.name, 'Image and PDF text on this device');
+	assert.match(enable.desc, /OCR/);
+	assert.match(enable.desc, /text layer of PDFs/);
+	assert.match(defs.find((d) => d.control?.key === 'pdfText').desc, /while the switch above is on/);
 });
 
 test('the language field rejects what the settings merge rejects', () => {
@@ -75,7 +80,8 @@ test('legacy rows get their own description on mobile (the Tesseract path row is
 		assert.match(t.ocrDesc('PDF text'), /text layer/);
 		assert.match(t.ocrDesc('Image and PDF text weight'), /How much a match/);
 		assert.match(t.ocrDesc('Re-run OCR'), /Deletes the extracted text/);
-		assert.match(t.ocrDesc('Enable OCR on this device'), /drains the battery/);
+		assert.match(t.ocrDesc('Image and PDF text on this device'), /drains the battery/);
+		assert.match(t.ocrDesc('Image and PDF text on this device'), /only if your sync copies .*extracted-text\.json/);
 	} finally {
 		globalThis.__platform.isMobile = false;
 	}

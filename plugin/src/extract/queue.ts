@@ -93,17 +93,22 @@ export class ExtractQueue {
 		this.now = opts.now ?? (() => Date.now());
 	}
 
-	enqueue(files: FileStat[]): void {
+	/** `front`: a live vault event (a new screenshot) goes ahead of the startup backlog. */
+	enqueue(files: FileStat[], front = false): void {
 		if (this.stopped) return;
 		if (this.pending.length === 0 && this.jobs.size === 0) this.done = this.total = 0;
 		for (const f of files) {
 			if (this.jobs.has(f.path)) continue; // re-checked when the running job ends
 			const i = this.pending.findIndex((p) => p.path === f.path);
 			if (i >= 0) {
-				this.pending[i] = f;
+				if (front) {
+					this.pending.splice(i, 1);
+					this.pending.unshift(f);
+				} else this.pending[i] = f;
 				continue;
 			}
-			this.pending.push(f);
+			if (front) this.pending.unshift(f);
+			else this.pending.push(f);
 			this.total++;
 		}
 		this.pump();
@@ -262,7 +267,7 @@ export class ExtractQueue {
 		if (job.cancelled || (aborted && !job.timedOut)) return; // forgotten or stopped: store nothing
 		const cur = this.opts.stat(path);
 		if (!cur) {
-			this.opts.store.remove(path);
+			// Gone meanwhile: out of the engine; the store entry goes with the delete event.
 			this.opts.onRemove(path);
 			return;
 		}

@@ -175,16 +175,66 @@ test('every completed rebuild re-pushes the stored text', async () => {
 	await h.svc.stop();
 });
 
-test('OCR off: images are not enqueued, stored text still loaded, PDFs still extracted', async () => {
+test('switch off: nothing is extracted (images or PDFs), stored text still loaded', async () => {
 	const h = mk({ indexDone: true, disk: { [STORE]: storeFile({ 'old.png': ent() }) }, files: [img('old.png'), img('new.png'), img('doc.pdf')] });
 	assert.equal(isOcrEnabled(h.app), false);
+	assert.equal(h.plugin.settings.pdfText, true, 'PDF text is a sub-option of the switch');
 	await h.svc.start();
-	await until(() => h.ran.includes('doc.pdf'));
-	await tick(20);
-	assert.deepEqual(h.ran, ['doc.pdf']);
+	await tick(30);
+	assert.deepEqual(h.ran, []);
 	assert.ok(h.engine.upserts.some((d) => d.path === 'old.png'));
 	assert.equal(h.svc.status.engine, 'none');
 	assert.equal(h.svc.status.error, null);
+	await h.svc.stop();
+});
+
+test('a user who never turns the switch on gets no store file', async () => {
+	const h = mk({ indexDone: true, files: [img('a.png'), img('doc.pdf')] });
+	await h.svc.start();
+	await tick(30);
+	h.files.set('b.pdf', img('b.pdf'));
+	h.svc.onVaultEvent('upsert', 'b.pdf');
+	await tick(30);
+	await h.svc.stop();
+	assert.deepEqual(h.ran, []);
+	assert.equal(h.disk.has(STORE), false);
+});
+
+test('switch on, PDF text off: images only', async () => {
+	const h = mk({ indexDone: true, settings: { pdfText: false }, files: [img('a.png'), img('doc.pdf')] });
+	setOcrEnabled(h.app, true);
+	await h.svc.start();
+	await until(() => h.ran.includes('a.png'));
+	await tick(20);
+	assert.deepEqual(h.ran, ['a.png']);
+	await h.svc.stop();
+});
+
+test('startup: an entry whose file is missing here leaves the engine only, the store keeps it', async () => {
+	const h = mk({ indexDone: true, disk: { [STORE]: storeFile({ 'a.png': ent(), 'away.png': ent({ text: 'other device' }), 'away.pdf': ent() }) }, files: [img('a.png'), img('new.png')] });
+	setOcrEnabled(h.app, true);
+	await h.svc.start();
+	await until(() => h.ran.includes('new.png'));
+	assert.ok(!h.engine.docs.has('away.png'));
+	assert.ok(!h.engine.docs.has('away.pdf'));
+	await h.svc.stop(); // flushes new.png's result
+	const disk = JSON.parse(h.disk.get(STORE)).entries;
+	assert.equal(disk['new.png'].text, 'text of new.png');
+	assert.equal(disk['away.png'].text, 'other device', 'extracting device keeps entries of files it lacks');
+	assert.ok(disk['away.pdf']);
+});
+
+test('refresh: a disk copy missing entries held here is written back on the next flush', async () => {
+	const h = mk({ indexDone: true, isDesktop: false, disk: { [STORE]: storeFile({ 'x.png': ent({ text: 'mine' }) }) }, files: [img('x.png')] });
+	await h.svc.start();
+	// a sync conflict replaced the file with another device's copy that lacks x.png
+	h.disk.set(STORE, storeFile({ 'y.png': ent({ text: 'theirs', extractedAt: 5 }) }));
+	await h.svc.refreshStore(true);
+	await until(() => {
+		const e = JSON.parse(h.disk.get(STORE)).entries;
+		return !!e['x.png'] && !!e['y.png'];
+	}, 4000);
+	assert.equal(h.engine.docs.get('x.png'), 'mine');
 	await h.svc.stop();
 });
 
@@ -303,7 +353,7 @@ test('pause while searching: no new jobs, resumes on close; user pause survives 
 	await h.svc.stop();
 });
 
-test('disable mid-run: restart aborts running jobs, keeps the PDF path', async () => {
+test('disable mid-run: restart aborts running jobs', async () => {
 	const h = mk({ indexDone: true, files: [img('a.png')], block: () => true });
 	setOcrEnabled(h.app, true);
 	await h.svc.start();

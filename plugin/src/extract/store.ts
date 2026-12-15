@@ -128,6 +128,11 @@ export class ExtractedStore {
 		this.written = true;
 	}
 
+	/** Changes (or re-asserted entries) wait for a flush. */
+	isDirty(): boolean {
+		return this.dirty;
+	}
+
 	entries(): IterableIterator<[string, Entry]> {
 		return this.map.entries();
 	}
@@ -138,8 +143,9 @@ export class ExtractedStore {
 
 	/**
 	 * Folds entries another device flushed (arrived through sync) into the live map: new paths
-	 * and newer `extractedAt` win, local removals stay. Returns the changed paths. Never throws,
-	 * never writes or moves the file.
+	 * and newer `extractedAt` win, local removals stay. When the disk copy lacks entries held here
+	 * (a sync conflict overwrote the file), they stay and the store turns dirty, so the next
+	 * flush writes them back. Returns the changed paths. Never throws, never writes or moves the file.
 	 */
 	async refresh(): Promise<string[]> {
 		const changed: string[] = [];
@@ -155,6 +161,12 @@ export class ExtractedStore {
 						this.map.set(p, e);
 						changed.push(p);
 					}
+				}
+				for (const p of this.map.keys()) {
+					if (disk.has(p)) continue;
+					this.dirty = this.written = true; // re-assert what the disk copy lost
+					this.gen++;
+					break;
 				}
 				this.unreadable = false; // readable now: a flush may replace it again
 			} catch (e) {

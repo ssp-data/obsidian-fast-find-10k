@@ -32,7 +32,7 @@ interface LocalStorageApp {
 	saveLocalStorage?(key: string, value: unknown): void;
 }
 
-/** OCR of images on this device (default off everywhere). */
+/** Image OCR and PDF text on this device (default off everywhere). */
 export function isOcrEnabled(app: App): boolean {
 	const a = app as unknown as LocalStorageApp;
 	if (typeof a.loadLocalStorage === 'function') {
@@ -249,6 +249,7 @@ export class ExtractService {
 			await this.teardown();
 			const paths = [...this.store.entries()].map(([p]) => p);
 			if (paths.length) this.engine.remove(paths);
+			this.pushed.clear();
 			await this.store.clear();
 			if (this.setUp) await this.setup();
 		});
@@ -273,6 +274,7 @@ export class ExtractService {
 			if (!force && seen && this.storeSeen && seen.mtime === this.storeSeen.mtime && seen.size === this.storeSeen.size) return;
 			this.storeSeen = seen;
 			const changed = await this.store.refresh();
+			if (this.store.isDirty()) this.scheduleFlush(); // the disk copy lacked entries held here
 			for (const p of changed) {
 				const e = this.store.get(p);
 				if (e?.status === 'ok' && this.app.vault.getFileByPath(p) && !this.excluded(p)) this.push(p, e.mtime, e.text);
@@ -381,12 +383,6 @@ export class ExtractService {
 		}
 	}
 
-	/** This device produces entries of the path's kind (it may prune them from the synced store). */
-	private extractsKind(path: string): boolean {
-		const k = extractKind(path);
-		return (k === 'image' && isOcrEnabled(this.app)) || (k === 'pdf' && this.plugin.settings.pdfText);
-	}
-
 	private stat(path: string): FileStat | null {
 		const f = this.app.vault.getFileByPath(path);
 		return f ? { path: f.path, mtime: f.stat.mtime, size: f.stat.size } : null;
@@ -437,7 +433,7 @@ export class ExtractService {
 		this.engineError = null;
 
 		// 1. Diff against every image/PDF in the vault, excluded or not: an excluded file keeps its
-		// stored text (out of the engine), only files gone from the vault are pruned.
+		// stored text (out of the engine).
 		const all: FileStat[] = [];
 		const present = new Set<string>();
 		for (const f of this.app.vault.getFiles()) {
@@ -446,32 +442,27 @@ export class ExtractService {
 			if (!this.excluded(f.path)) present.add(f.path);
 		}
 		const { todo, gone } = diff(all, this.store);
+		// Files missing here leave the engine only: the store keeps their entries (this device may
+		// not have received them through sync yet, or syncs selectively). Entries go only on a
+		// delete event seen by this device, or on "Re-run OCR".
 		for (const p of [...this.pushed]) if (!present.has(p)) this.unpush(p);
-		if (gone.length) {
-			// Only a device that extracts that kind drops the entry from the (synced) store: a phone
-			// with OCR off may simply not have received the image yet.
-			let pruned = 0;
-			for (const p of gone) {
-				if (!this.extractsKind(p)) continue;
-				this.store.remove(p);
-				pruned++;
-			}
-			if (pruned) this.scheduleFlush();
-		}
 		this.pushExisting(present);
 
 		// 2. Extractors.
 		const extractors: Extractor[] = [];
-		const image = isOcrEnabled(this.app) ? await this.imageExtractor() : null;
+		// Both kinds need the per-device switch: nothing is read or stored for users who never opt in.
+		const enabled = isOcrEnabled(this.app);
+		const image = enabled ? await this.imageExtractor() : null;
 		if (this.stopped) {
 			await this.wasm?.terminate().catch(() => {});
 			this.wasm = null;
 			return;
 		}
 		if (image) extractors.push(image);
-		if (s.pdfText) extractors.push(this.deps.pdfExtractor());
+		const pdf = enabled && s.pdfText;
+		if (pdf) extractors.push(this.deps.pdfExtractor());
 		this.imageOn = !!image;
-		this.pdfOn = s.pdfText;
+		this.pdfOn = pdf;
 		if (!image) this.workers = Math.min(Math.max(1, Math.floor(this.deps.cores / 2)), Math.max(1, Math.floor(s.ocrWorkers)));
 
 		const queue = new ExtractQueue({
@@ -538,7 +529,7 @@ export class ExtractService {
 		const fresh = !!e && e.mtime === st.mtime && e.size === st.size;
 		const handled = this.handles(path);
 		if (e?.status === 'ok' && !this.pushed.has(path) && (fresh || !handled)) this.push(path, e.mtime, e.text);
-		if (!fresh && handled) this.queue?.enqueue([st]);
+		if (!fresh && handled) this.queue?.enqueue([st], true);
 	}
 
 	private forget(path: string): void {

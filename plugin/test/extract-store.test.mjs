@@ -191,3 +191,28 @@ test('invalid entries are dropped on load; disk-only path can be removed', async
 	await s.flush();
 	assert.ok(!('other.png' in JSON.parse(a.files[P]).entries));
 });
+
+test('refresh: disk copy lacking local entries keeps them and the next flush writes them back', async () => {
+	const a = fakeAdapter({ [P]: file({ 'mine.png': ent('mine', 10) }) });
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	assert.equal(s.isDirty(), false);
+	a.files[P] = file({ 'theirs.png': ent('theirs', 20) }); // last-writer-wins sync dropped mine.png
+	const changed = await s.refresh();
+	assert.deepEqual(changed, ['theirs.png']);
+	assert.equal(s.get('mine.png').text, 'mine');
+	assert.equal(s.isDirty(), true);
+	await s.flush();
+	const disk = JSON.parse(a.files[P]).entries;
+	assert.equal(disk['mine.png'].text, 'mine');
+	assert.equal(disk['theirs.png'].text, 'theirs');
+});
+
+test('refresh: a disk copy with everything held here leaves the store clean', async () => {
+	const a = fakeAdapter({ [P]: file({ 'mine.png': ent('mine', 10) }) });
+	const s = new ExtractedStore(a, P);
+	await s.load();
+	a.files[P] = file({ 'mine.png': ent('mine', 10), 'theirs.png': ent('theirs', 20) });
+	await s.refresh();
+	assert.equal(s.isDirty(), false);
+});

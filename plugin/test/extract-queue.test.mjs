@@ -321,3 +321,30 @@ test('engine unavailable: nothing stored, file kept first, queue paused with err
 	assert.equal(store.get('a.png').status, 'ok');
 	await q.stop();
 });
+
+test('file gone during its job: an older entry stays in the store (removed only by a delete event)', async () => {
+	const store = fakeStore({ 'a.png': ent({ text: 'old' }) });
+	const { q, files, calls } = mk({ store, extractors: [{ kind: 'image', id: 'ocr', run: async () => { await tick(10); files.delete('a.png'); return 'x'; } }] });
+	files.set('a.png', st('a.png', 2));
+	q.enqueue([st('a.png', 2)]);
+	await until(() => calls.remove.length === 1);
+	assert.equal(store.get('a.png').text, 'old');
+	await q.stop();
+});
+
+test('enqueue with front: a live event runs before the backlog', async () => {
+	const order = [];
+	const ex = { kind: 'image', id: 'ocr', run: async (f) => { order.push(f.path); await tick(2); return 'w'; } };
+	const { q, files } = mk({ extractors: [ex], concurrency: 1 });
+	const backlog = Array.from({ length: 5 }, (_, i) => st(`b${i}.png`, 10 - i));
+	backlog.forEach((f) => files.set(f.path, f));
+	files.set('new.png', st('new.png', 99));
+	q.pause();
+	q.enqueue(backlog);
+	q.enqueue([st('b3.png', 7), st('new.png', 99)], true);
+	q.resume();
+	await until(() => order.length === 6);
+	assert.deepEqual(order.slice(0, 2), ['new.png', 'b3.png']);
+	assert.equal(new Set(order).size, 6);
+	await q.stop();
+});

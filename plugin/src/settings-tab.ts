@@ -13,6 +13,8 @@ import { DEFAULT_KEYMAP, DEFAULT_WEIGHTS, fontScaleFactor, OCR_LANGUAGES, type F
 import { ConfirmModal } from './ui/confirm';
 import { helpGroups } from './ui/help';
 
+const ENABLE_NAME = 'Image and PDF text on this device';
+
 const WEIGHT_NAMES: Record<keyof Weights, string> = {
 	title: 'Title',
 	alias: 'Alias',
@@ -397,11 +399,11 @@ export class FastFindSettingTab extends PluginSettingTab {
 		this.probedMax = workersMax(this.probe, this.cores);
 		return [
 			{
-				name: 'Enable OCR on this device',
+				name: ENABLE_NAME,
 				desc: mobile
-					? `Reads text from images and indexes it. ${MOBILE_WARNING}`
-					: 'Reads text from images (PNG, JPG, WebP, ...) and indexes it, so a search finds words inside screenshots and scans. Off by default. The switch belongs to this device and is not synced. PDFs use their text layer without it.',
-				aliases: ['ocr', 'image', 'tesseract'],
+					? `Reads text from images (OCR) and the text layer of PDFs and indexes it. ${MOBILE_WARNING}`
+					: 'Reads text from images (PNG, JPG, WebP, ...) with OCR and the text layer of PDFs, and indexes it, so a search finds words inside screenshots, scans and PDFs. Off by default. The switch belongs to this device and is not synced.',
+				aliases: ['ocr', 'image', 'pdf', 'tesseract'],
 				control: { type: 'toggle', key: 'ocrEnabled' },
 			},
 			{
@@ -436,7 +438,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 				desc: `Images read in parallel. Up to ${this.probedMax} here (${this.probe?.native ? 'half the CPU cores with native Tesseract' : 'built-in OCR'}). More is faster and hotter.`,
 				control: { type: 'slider', key: 'ocrWorkers', min: 1, max: this.probedMax, step: 1 },
 			},
-			{ name: 'PDF text', desc: "Index the text layer of PDFs (no OCR; scanned PDFs without a text layer stay empty).", control: { type: 'toggle', key: 'pdfText' } },
+			{ name: 'PDF text', desc: "Also index the text layer of PDFs while the switch above is on (no OCR; scanned PDFs without a text layer stay empty).", control: { type: 'toggle', key: 'pdfText' } },
 			{
 				name: `${WEIGHT_NAMES.extracted} weight`,
 				desc: `How much a match inside an image or PDF counts. Default ${DEFAULT_WEIGHTS.extracted}; 0 turns it off.`,
@@ -475,7 +477,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 	/** Enable switch, per device. On mobile the warning must be confirmed first. */
 	private setOcrOn(on: boolean): void {
 		if (!on || !Platform.isMobile) return this.applyOcrOn(on);
-		new ConfirmModal(this.app, 'Enable OCR on this device?', MOBILE_WARNING, 'Enable OCR', () => this.applyOcrOn(true), () => this.redraw()).open();
+		new ConfirmModal(this.app, 'Turn on image and PDF text on this device?', MOBILE_WARNING, 'Turn on', () => this.applyOcrOn(true), () => this.redraw()).open();
 	}
 
 	private applyOcrOn(on: boolean): void {
@@ -576,8 +578,8 @@ export class FastFindSettingTab extends PluginSettingTab {
 		const mobile = Platform.isMobile;
 		const desc = (name: string) => this.ocrDesc(name);
 		new Setting(el)
-			.setName('Enable OCR on this device')
-			.setDesc(desc('Enable OCR on this device'))
+			.setName(ENABLE_NAME)
+			.setDesc(desc(ENABLE_NAME))
 			.addToggle((t) => t.setValue(isOcrEnabled(this.app)).onChange((v) => this.setControlValue('ocrEnabled', v)));
 		this.renderEngine(new Setting(el).setName('OCR engine'));
 		if (!mobile) {
