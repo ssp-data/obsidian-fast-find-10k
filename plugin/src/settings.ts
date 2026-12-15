@@ -205,7 +205,7 @@ function oneOf<T extends string>(v: T, allowed: readonly T[], fallback: T): T {
 }
 
 /** Tesseract codes joined with `+`: `eng`, `eng+deu`, `chi_sim`. */
-const OCR_LANGUAGES = /^[a-z_]{3,}(\+[a-z_]{3,})*$/;
+export const OCR_LANGUAGES = /^[a-z_]{3,}(\+[a-z_]{3,})*$/;
 
 export const FONT_SCALE_MIN = 80;
 export const FONT_SCALE_MAX = 130;

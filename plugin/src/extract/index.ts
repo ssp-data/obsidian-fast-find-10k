@@ -67,7 +67,16 @@ export interface ExtractStatus extends Omit<QueueStatus, 'engine'> {
 	engine: EngineKind;
 	/** "Native Tesseract 5.5.0", "tesseract.js 7.0.0 (WASM)", '' when none. */
 	engineLabel: string;
+	/** Concurrent jobs of the current queue. */
+	workers: number;
 	error: string | null;
+}
+
+/** What the settings tab shows about the engines available on this device. */
+export interface EngineProbe {
+	native: NativeInfo | null;
+	/** The tesseract.js files for the configured languages are on disk. */
+	wasmReady: boolean;
 }
 
 /** What the service needs from the plugin (structural, so tests pass a fake). */
@@ -174,7 +183,15 @@ export class ExtractService {
 
 	get status(): ExtractStatus {
 		const q = this.queue?.status() ?? IDLE;
-		return { ...q, engine: this.engineKind, engineLabel: this.engineLabel, error: q.error ?? this.engineError };
+		return { ...q, engine: this.engineKind, engineLabel: this.engineLabel, workers: this.workers, error: q.error ?? this.engineError };
+	}
+
+	/** Which engines this device has right now (settings UI; runs `tesseract --version`). */
+	async probe(): Promise<EngineProbe> {
+		const s = this.plugin.settings;
+		const native = this.deps.isDesktop ? await this.deps.detectTesseract(s.tesseractPath).catch(() => null) : null;
+		const wasmReady = await this.deps.wasmAssetsPresent(this.dir, s.ocrLanguages).catch(() => false);
+		return { native, wasmReady };
 	}
 
 	onStatus(cb: (s: ExtractStatus) => void): () => void {
