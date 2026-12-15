@@ -111,8 +111,9 @@ path → { mtime, size, engine: "tesseract 5.5.0 native" | "tesseract.js 6.x", l
 Why not IndexedDB like the note cache:
 - `cache.ts` clears every store on a schema bump, and "Rebuild index" drops the cache. A
   separate file is out of reach of both by construction, which is what the owner asked for.
-- It syncs. With Obsidian Sync or any file sync, a phone receives the desktop's OCR text and
-  can search image text without running OCR itself. That gives mobile the feature without the
+- It can sync. With a file sync that copies the plugin folder (Syncthing, iCloud, Git), a phone
+  receives the desktop's OCR text and can search image text without running OCR itself.
+  Obsidian Sync may copy only a plugin's own files (ruling J, owner to confirm). That gives mobile the feature without the
   battery cost.
 - It survives a reinstall or a cleared browser storage.
 
@@ -127,7 +128,8 @@ retried until their `mtime` or `size` changes. "Re-run OCR" in the settings clea
 ### 8.1 Detection of new and changed files
 - Startup: once the notes are indexed and the finder is searchable, diff the vault's image and
   PDF files against the store by path + mtime + size. New or changed → queue. Gone → remove
-  from the store and the engine. This runs after the note index; it never delays it.
+  from the engine only; the store keeps the entry (ruling H: entries go only on a delete event
+  seen by this device, or by "Re-run OCR"). This runs after the note index; it never delays it.
 - While running: the indexer's existing vault events (`create`, `modify`, `rename`, `delete`)
   also route images and PDFs. A rename moves the store entry without new OCR when size and
   mtime match.
@@ -176,7 +178,9 @@ while the queue runs.
 
 Text layer through the pdf.js copy Obsidian ships (`loadPdfJs()` from the API), in the main
 thread in small slices or in a worker, page by page. Works on mobile too and is fast (ms per
-page), so PDF text is extracted whenever "Image and PDF text" is enabled, including on mobile.
+page), so PDF text is extracted whenever "Image and PDF text on this device" is on (and the "PDF
+text" sub-option, default on), including on mobile. Nothing is extracted while the switch is
+off (ruling I).
 Text goes into the same store. A PDF with no text layer gets status `empty` and a later
 version can OCR it (§12). Very long PDFs: index all pages, but the builder measures the store
 size on the test vault and reports if a cap seems needed.
@@ -210,9 +214,11 @@ size on the test vault and reports if a cap seems needed.
   clickable. For a PDF: the extracted text with highlights, and "Embedded in:".
 - Enter opens the file in Obsidian's own viewer.
 - Settings section "Image and PDF text" (off by default):
-  - Enable (desktop), Enable on this device (mobile) with the warning: "OCR on a phone can take
-    hours, drains the battery and heats the device. Text from your desktop arrives through
-    sync without this." The enable switch is stored per device (Obsidian's local storage),
+  - "Image and PDF text on this device" (covers image OCR and PDF text) with, on mobile, the
+    warning: "OCR on a phone can take hours, drains the battery and heats the device. Text read
+    on another device shows up here only if your sync copies the plugin folder's
+    extracted-text.json (for example Syncthing, iCloud or Git). Obsidian Sync may copy only a
+    plugin's own files, not this one." The enable switch is stored per device (Obsidian's local storage),
     not in `data.json`, so turning it on at the desktop never turns it on on a synced phone.
   - Engine line: "Native Tesseract 5.5.0 found (eng, deu)" or "Native Tesseract not found:
     using the built-in WASM version (one-time download, 2–15 MB per language). Install

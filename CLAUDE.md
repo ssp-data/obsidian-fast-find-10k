@@ -88,7 +88,7 @@ the indexer, worker, cache or bridge change).
 - Semantic tier default `always`; the bridge re-reads Smart Connections vectors on modal open
   (fingerprint, ≤ 1/30 s); the plugin never computes embeddings.
 
-## Image and PDF text (branch `feat/image-pdf-text`, unreleased; spec `docs/superpowers/specs/2026-12-14-image-pdf-text-design.md`)
+## Image and PDF text (unreleased; spec `docs/superpowers/specs/2026-12-14-image-pdf-text-design.md`)
 
 - File kinds `Image` (png jpg jpeg webp gif bmp tif tiff) and `Pdf`; `type:image|pdf` (also
   `images`, `pdfs`). Field `Extracted`, weight 8 (body 10), content tier. The file name is a
@@ -97,13 +97,17 @@ the indexer, worker, cache or bridge change).
   `SearchOptions.extracted` is the Ctrl+I session toggle (`+images` pill; shown only when text exists).
 - Store: `<plugin dir>/extracted-text.json` (version 1, `path → {mtime,size,engine,langs,status
   ok|empty|failed,text,extractedAt}`), written tmp + rename, flush merges with disk, every 50 files /
-  30 s / unload. Outside IndexedDB on purpose: schema bumps and "Rebuild index" never touch it, and file
-  sync carries it to a phone. `ff10k ... --extracted <store>` reads the same file (query, bench, golden).
+  30 s / unload. Outside IndexedDB on purpose: schema bumps and "Rebuild index" never touch it, and a
+  file sync that copies the plugin folder carries it to a phone (Obsidian Sync may not). `ff10k ... --extracted <store>` reads the same file (query, bench, golden).
 - Text reaches the engine only after the note index is `done` (`upsertExtracted` batches of 500),
   again after every rebuild; never delay "searchable" for it. Stored text is pushed even when the OCR
-  flag is off; the flag only controls running OCR.
+  flag is off; the flag only controls extraction.
 - Enable flag is per device: `app.saveLocalStorage('fast-find-ocr')` (fallback `localStorage`), never in
-  `data.json`; mobile shows a warning. PDF text (`pdfText`, default on) works everywhere.
+  `data.json`; mobile shows a warning. The flag gates both kinds (row "Image and PDF text on this
+  device"): PDF text runs only when the flag and `pdfText` (default on, a sub-option) are on.
+- Store entries are removed only on a vault delete event this device sees, or by "Re-run OCR";
+  files missing at startup leave the engine only. `store.refresh()` marks the store dirty when the
+  disk copy lacks entries held in memory, so the next flush writes them back.
 - Extractors: native tesseract (`tesseract <abs> stdout -l <langs> tsv`, `OMP_THREAD_LIMIT=1`,
   `child_process` behind `Platform.isDesktopApp`, low priority), tesseract.js (own Web Workers, one-time
   verified download into `<plugin dir>/ocr`, 8.3 MB eng+deu; the only network use), pdf.js text layer.

@@ -175,7 +175,8 @@ flowchart LR
   engine, languages, `status` (`ok`, `empty`, `failed`), the text and the time. `empty` and
   `failed` are stored too, so a photo with no readable words is not retried until the file
   changes. It is a file rather than IndexedDB so that the cache's schema bumps and "Rebuild
-  index" cannot touch it, and so that file sync carries it to a phone. Writes go to a temp file
+  index" cannot touch it, and so that a file sync that copies the plugin folder can carry it to a
+  phone (Obsidian Sync may copy only a plugin's own files). Writes go to a temp file
   and are renamed; a flush merges with what is on disk, so two devices do not overwrite each
   other. It is loaded once at start (a few ms for several MB) and flushed every 50 files or 30 s
   and on unload.
@@ -199,8 +200,13 @@ flowchart LR
 - **After a rebuild.** "Rebuild index" clears the engine (and the note cache), not the store.
   The service sees the next `done` transition, drops its record of what it pushed and pushes
   every stored entry again; a repeated `done` while already done does not push twice.
-- **Per device.** The OCR switch is kept in Obsidian's local storage, not in `data.json`, so it
-  is not synced. PDF text and the stored text work on every device.
+- **Per device.** The switch ("Image and PDF text on this device", covering image OCR and PDF
+  text) is kept in Obsidian's local storage, not in `data.json`, so it is not synced. Nothing is
+  read or stored while it is off; stored text from another device is still searched.
+- **No pruning at startup.** A file missing on this device (not synced yet, or a selective sync)
+  only leaves the engine; its store entry stays. Entries go on a delete event seen by this
+  device, or by "Re-run OCR". When the disk copy lacks entries held in memory (a sync conflict
+  replaced the file), the next flush writes them back.
 
 ## Smart Connections: borrowed vectors, no second embedding run
 
