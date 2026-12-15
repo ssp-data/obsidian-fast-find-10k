@@ -264,6 +264,33 @@ export function visibleLines(matchLines: readonly number[], total: number, conte
 }
 
 /** The drawing export an Excalidraw file may have next to it (`name.excalidraw.png` / `.svg`), to show above its text. */
+/** Timer functions (window's in the plugin, fakes in tests). */
+export interface Timers {
+	set(fn: () => void, ms: number): number;
+	clear(id: number): void;
+}
+
+/** One pending job that runs `delayMs` after the last `schedule`: a newer schedule or `cancel`
+ * drops the older job. Images and diagrams wait for the selection to settle this way, so moving
+ * through results never starts a full image decode per row. */
+export function createSettle(delayMs: number, timers?: Timers): { schedule(fn: () => void): void; cancel(): void } {
+	const t: Timers = timers ?? { set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) };
+	let id = 0;
+	return {
+		schedule(fn) {
+			if (id) t.clear(id);
+			id = t.set(() => {
+				id = 0;
+				fn();
+			}, delayMs);
+		},
+		cancel() {
+			if (id) t.clear(id);
+			id = 0;
+		},
+	};
+}
+
 export function excalidrawExports(path: string): string[] {
 	const m = /^(.*\.excalidraw)(\.md)?$/i.exec(path);
 	return m ? [`${m[1]}.png`, `${m[1]}.svg`] : [];
@@ -287,7 +314,8 @@ export class Preview {
 	private readonly texts = new Map<string, string | null>();
 	private readonly resolveImage: ImageResolver | null;
 	private readonly renderMarkdown: MarkdownRenderFn | null;
-	private richTimer = 0;
+	/** Images and diagrams of the shown note load once the selection settles (RICH_DELAY_MS). */
+	private readonly settle = createSettle(RICH_DELAY_MS);
 	private token = 0;
 	/** "Matches only": the lines around each match instead of the whole note (session state). */
 	matchesOnly = false;
@@ -327,7 +355,7 @@ export class Preview {
 
 	clear(): void {
 		this.token++;
-		window.clearTimeout(this.richTimer);
+		this.settle.cancel();
 		this.el.empty();
 		this.marks = [];
 		this.current = -1;
@@ -413,17 +441,23 @@ export class Preview {
 		const show = this.matchesOnly && matchLines.length > 0 ? visibleLines(matchLines, lines.length) : null;
 		let gap = false;
 		// the image itself, scaled to the preview (read through the resource URL; the file is never touched)
+		// images get their src once the selection settles (`images`); a placeholder holds the room
+		const images: { img: HTMLImageElement; src: string }[] = [];
 		const own = extracted === 'image' && this.resolveImage ? this.resolveImage(hit.path, hit.path) : null;
 		if (own) {
-			const img = frag.createDiv({ cls: 'ff10k-line ff10k-preview-file' }).createEl('img', { cls: 'ff10k-preview-img', attr: { src: own, alt: hit.title } });
-			img.addEventListener('error', () => img.parentElement?.remove());
+			const box = frag.createDiv({ cls: 'ff10k-line ff10k-preview-file is-pending' });
+			const img = box.createEl('img', { cls: 'ff10k-preview-img', attr: { alt: hit.title, decoding: 'async' } });
+			img.addEventListener('load', () => box.removeClass('is-pending'));
+			img.addEventListener('error', () => box.remove());
+			images.push({ img, src: own });
 		}
 		// an Excalidraw drawing's export, when the plugin wrote one next to the file
 		for (const exp of this.resolveImage ? excalidrawExports(hit.path) : []) {
 			const src = this.resolveImage!(exp, hit.path);
 			if (!src) continue;
-			const img = frag.createDiv({ cls: 'ff10k-line' }).createEl('img', { cls: 'ff10k-preview-img', attr: { src, loading: 'lazy', alt: exp } });
+			const img = frag.createDiv({ cls: 'ff10k-line' }).createEl('img', { cls: 'ff10k-preview-img', attr: { loading: 'lazy', decoding: 'async', alt: exp } });
 			img.addEventListener('error', () => img.parentElement?.remove());
+			images.push({ img, src });
 			break;
 		}
 		// fenced diagrams (mermaid): one block each, rendered after RICH_DELAY_MS; code text until then
@@ -458,7 +492,8 @@ export class Preview {
 			const src = image ? this.resolveImage!(image, hit.path) : null;
 			if (src) {
 				// one lazy <img> per embed line; a file that fails to load falls back to the text
-				const img = div.createEl('img', { cls: 'ff10k-preview-img', attr: { src, loading: 'lazy', alt: image ?? '' } });
+				const img = div.createEl('img', { cls: 'ff10k-preview-img', attr: { loading: 'lazy', decoding: 'async', alt: image ?? '' } });
+				images.push({ img, src });
 				img.addEventListener('error', () => {
 					img.remove();
 					div.setText(line.text);
@@ -486,17 +521,20 @@ export class Preview {
 		this.el.scrollTop = 0;
 		// an image's text sits under the picture: scroll only as far as the match needs
 		target?.scrollIntoView({ block: own ? 'nearest' : 'start' });
-		window.clearTimeout(this.richTimer);
-		if (pending.length && this.renderMarkdown) {
+		// a newer render (selection moved, or clear) drops this job before it runs
+		this.settle.cancel();
+		const render = this.renderMarkdown;
+		if (images.length || (pending.length && render)) {
 			const token = this.token;
-			const render = this.renderMarkdown;
-			this.richTimer = window.setTimeout(() => {
+			this.settle.schedule(() => {
 				if (token !== this.token) return;
+				for (const { img, src } of images) img.setAttr('src', src);
+				if (!render) return;
 				for (const p of pending) {
 					p.el.empty();
 					void render(p.markdown, p.el).catch(() => p.el.setText(p.markdown));
 				}
-			}, RICH_DELAY_MS);
+			});
 		}
 	}
 

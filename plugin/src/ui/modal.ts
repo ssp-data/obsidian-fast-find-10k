@@ -849,7 +849,7 @@ export class FastFindModal extends Modal {
 		const engine = this.plugin.engine;
 		if (!engine) return [];
 		try {
-			const res = await engine.search(name, 'filesOnly', GUARD_SEARCH, false);
+			const res = await engine.search(name, 'filesOnly', GUARD_SEARCH, false, false); // notes only, never image/PDF rows
 			return res.hits
 				.filter((h) => h.tier === 1 && !h.isGhost)
 				.slice(0, GUARD_ROWS)
