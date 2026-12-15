@@ -11,7 +11,7 @@ const stub = {
 		build.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'stub' }));
 		build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
 			contents: `export class TFile {}; export class Notice {}; export class Modal {}; export class Setting {}; export class PluginSettingTab { constructor(app, plugin) { this.app = app; this.containerEl = null; } }
-export const Platform = { isDesktopApp: true, isMobile: false, isMacOS: false }; export const requireApiVersion = () => true;
+export const Platform = globalThis.__platform ??= { isDesktopApp: true, isMobile: false, isMacOS: false }; export const requireApiVersion = () => true;
 export const loadPdfJs = async () => null; export const requestUrl = async () => { throw new Error('no network'); };`,
 			loader: 'js',
 		}));
@@ -63,4 +63,20 @@ test('progress line', () => {
 	assert.equal(ui.progressLine(st), 'OCR: 12 / 40, about 9 min left, Native Tesseract 5.5.0, 2 workers');
 	assert.match(ui.progressLine({ ...st, paused: true }), /^OCR: 12 \/ 40 \(paused\), Native/);
 	assert.equal(ui.progressLine({ ...st, total: 0, done: 0, engineLabel: '' }), 'OCR: nothing to do');
+});
+
+test('legacy rows get their own description on mobile (the Tesseract path row is absent)', () => {
+	globalThis.__platform.isMobile = true;
+	try {
+		const t = tab();
+		const names = flat(t.getSettingDefinitions()).map((d) => d.name);
+		assert.ok(!names.includes('Tesseract path'));
+		assert.match(t.ocrDesc('OCR workers'), /Images read in parallel/);
+		assert.match(t.ocrDesc('PDF text'), /text layer/);
+		assert.match(t.ocrDesc('Image and PDF text weight'), /How much a match/);
+		assert.match(t.ocrDesc('Re-run OCR'), /Deletes the extracted text/);
+		assert.match(t.ocrDesc('Enable OCR on this device'), /drains the battery/);
+	} finally {
+		globalThis.__platform.isMobile = false;
+	}
 });

@@ -44,6 +44,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 
 	private probe: EngineProbe | null = null;
 	private probing = false;
+	private shown = false;
 	private probedMax = 4;
 	/** Live OCR rows (engine, progress): repaint callbacks and the status subscriptions behind them. */
 	private readonly painters = new Map<string, () => void>();
@@ -56,6 +57,9 @@ export class FastFindSettingTab extends PluginSettingTab {
 	}
 
 	hide(): void {
+		this.shown = false;
+		if (this.ocrTimer !== null) window.clearTimeout(this.ocrTimer);
+		this.ocrTimer = null;
 		for (const off of this.offs.values()) off();
 		this.offs.clear();
 		this.painters.clear();
@@ -379,6 +383,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 
 	/** Re-renders the tab so definitions that depend on state (slider range) are read again. */
 	private redraw(): void {
+		if (!this.shown) return;
 		if (requireApiVersion('1.13.0')) this.update();
 		else this.legacyDisplay();
 	}
@@ -446,6 +451,12 @@ export class FastFindSettingTab extends PluginSettingTab {
 		];
 	}
 
+	/** The description of an OCR row by name (the legacy tab reuses the declarative copy). */
+	ocrDesc(name: string): string {
+		const d = this.ocrDefinitions().find((x) => 'name' in x && x.name === name);
+		return d && 'desc' in d && typeof d.desc === 'string' ? d.desc : '';
+	}
+
 	private languageHelp(): string {
 		const base = 'Tesseract codes joined by +, for example eng+deu (default eng).';
 		const installed = this.probe?.native?.langs;
@@ -505,6 +516,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 	}
 
 	private renderEngine(setting: Setting): void {
+		this.shown = true;
 		const paint = () => {
 			setting.setDesc(engineLine(this.probe, Platform.isMobile));
 			setting.controlEl.empty();
@@ -534,11 +546,16 @@ export class FastFindSettingTab extends PluginSettingTab {
 	}
 
 	private renderProgress(setting: Setting): void {
-		const extract = this.plugin.extract;
+		this.shown = true;
 		const paint = () => {
 			const ex = this.plugin.extract;
 			setting.controlEl.empty();
-			if (!ex) return void setting.setDesc('OCR: starting...');
+			if (!ex) {
+				setting.setDesc('OCR: starting...');
+				window.setTimeout(() => this.shown && this.plugin.extract && this.redraw(), 1000); // the service is not up yet
+				return;
+			}
+			if (!this.offs.has('progress')) this.offs.set('progress', ex.onStatus(paint));
 			const st = ex.status;
 			setting.setDesc(progressLine(st));
 			if (st.error) setting.descEl.createDiv({ cls: 'mod-warning', text: st.error });
@@ -549,19 +566,18 @@ export class FastFindSettingTab extends PluginSettingTab {
 			);
 		};
 		this.offs.get('progress')?.();
+		this.offs.delete('progress');
 		this.painters.set('progress', paint);
-		if (extract) this.offs.set('progress', extract.onStatus(paint));
 		paint();
 	}
 
 	private ocr(el: HTMLElement): void {
 		new Setting(el).setName('Image and PDF text').setHeading();
 		const mobile = Platform.isMobile;
-		const defs = this.ocrDefinitions();
-		const desc = (i: number) => defs[i]?.desc ?? '';
+		const desc = (name: string) => this.ocrDesc(name);
 		new Setting(el)
 			.setName('Enable OCR on this device')
-			.setDesc(desc(0))
+			.setDesc(desc('Enable OCR on this device'))
 			.addToggle((t) => t.setValue(isOcrEnabled(this.app)).onChange((v) => this.setControlValue('ocrEnabled', v)));
 		this.renderEngine(new Setting(el).setName('OCR engine'));
 		if (!mobile) {
@@ -581,15 +597,15 @@ export class FastFindSettingTab extends PluginSettingTab {
 		});
 		new Setting(el)
 			.setName('OCR workers')
-			.setDesc(desc(4))
+			.setDesc(desc('OCR workers'))
 			.addSlider((sl) => sl.setLimits(1, this.probedMax, 1).setValue(Math.min(this.s.ocrWorkers, this.probedMax)).setDynamicTooltip().onChange((v) => this.setControlValue('ocrWorkers', v)));
 		new Setting(el)
 			.setName('PDF text')
-			.setDesc(desc(5))
+			.setDesc(desc('PDF text'))
 			.addToggle((t) => t.setValue(this.s.pdfText).onChange((v) => this.setControlValue('pdfText', v)));
 		new Setting(el)
 			.setName(`${WEIGHT_NAMES.extracted} weight`)
-			.setDesc(desc(6))
+			.setDesc(desc(`${WEIGHT_NAMES.extracted} weight`))
 			.addSlider((sl) =>
 				sl
 					.setLimits(0, 30, 1)
@@ -603,7 +619,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 		this.renderProgress(new Setting(el).setName('OCR progress'));
 		new Setting(el)
 			.setName('Re-run OCR')
-			.setDesc(desc(8))
+			.setDesc(desc('Re-run OCR'))
 			.addButton((b) => b.setButtonText('Re-run OCR').setWarning().onClick(() => this.confirmRerun()));
 	}
 
