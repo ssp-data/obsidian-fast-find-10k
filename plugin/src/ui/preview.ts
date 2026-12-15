@@ -263,7 +263,6 @@ export function visibleLines(matchLines: readonly number[], total: number, conte
 	return show;
 }
 
-/** The drawing export an Excalidraw file may have next to it (`name.excalidraw.png` / `.svg`), to show above its text. */
 /** Timer functions (window's in the plugin, fakes in tests). */
 export interface Timers {
 	set(fn: () => void, ms: number): number;
@@ -291,6 +290,7 @@ export function createSettle(delayMs: number, timers?: Timers): { schedule(fn: (
 	};
 }
 
+/** The drawing export an Excalidraw file may have next to it (`name.excalidraw.png` / `.svg`), to show above its text. */
 export function excalidrawExports(path: string): string[] {
 	const m = /^(.*\.excalidraw)(\.md)?$/i.exec(path);
 	return m ? [`${m[1]}.png`, `${m[1]}.svg`] : [];
