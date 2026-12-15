@@ -12,7 +12,7 @@ import type { FastFindSettings, Keymap } from '../settings';
 import { fontScaleFactor } from '../settings';
 import type { SmartConnectionsBridge } from '../smart-connections-bridge';
 import { applyContrast } from './contrast';
-import { Preview, queryTerms } from './preview';
+import { embeddedIn, Preview, queryTerms } from './preview';
 import { renderHelp } from './help';
 import { NamePromptModal } from './name-prompt';
 import { renderRow, renderTierLabel } from './results';
@@ -166,6 +166,12 @@ export async function runGuard(
 	await ui.create();
 }
 
+/** The header's OCR progress (`ocr 120 / 920`) while files wait for extraction; '' when idle. */
+export function ocrProgress(s: { done: number; total: number } | null | undefined): string {
+	if (!s || s.total <= s.done) return '';
+	return `ocr ${s.done.toLocaleString()} / ${s.total.toLocaleString()}`;
+}
+
 interface State {
 	query: string;
 	mode: Mode;
@@ -175,6 +181,8 @@ interface State {
 	elapsedUs: number;
 	previewOpen: boolean;
 	debug: boolean;
+	/** Image and PDF rows in the results (session; Ctrl+I or the `+images` pill flips it). */
+	extractedOn: boolean;
 }
 
 export class FastFindModal extends Modal {
@@ -187,6 +195,8 @@ export class FastFindModal extends Modal {
 	private pillAll!: HTMLElement;
 	private pillFiles!: HTMLElement;
 	private pillLang!: HTMLElement;
+	/** `+images`: shown only while the engine has image / PDF text. */
+	private pillImages!: HTMLElement;
 	private pillMatches: HTMLElement | null = null;
 	/** Mobile `+ new` pill; reads `create anyway` while the create guard is up. */
 	private pillNew: HTMLElement | null = null;
@@ -198,6 +208,7 @@ export class FastFindModal extends Modal {
 	private closed = false;
 	private deadNoticeShown = false;
 	private unsubscribeStatus: (() => void) | null = null;
+	private unsubscribeExtract: (() => void) | null = null;
 	private cssChangeRef: EventRef | null = null;
 	private preview!: Preview;
 	private similar!: SimilarPanel;
@@ -240,6 +251,7 @@ export class FastFindModal extends Modal {
 			elapsedUs: 0,
 			previewOpen: startState(resume, Platform.isMobile ? plugin.settings.previewOpenMobile : plugin.settings.previewOpen, '').previewOpen,
 			debug: plugin.settings.debugByDefault,
+			extractedOn: true,
 		};
 		this.registerKeys(plugin.settings.keymap);
 	}
@@ -296,6 +308,11 @@ export class FastFindModal extends Modal {
 			text: '+languages',
 			attr: { title: `Also search the German word list and the dictionary note${key(this.plugin.settings.keymap.toggleLanguages)}` },
 		});
+		this.pillImages = pills.createSpan({
+			cls: 'ff10k-pill',
+			text: '+images',
+			attr: { title: `Also show images and PDFs (their recognised text)${key(this.plugin.settings.keymap.toggleImages)}` },
+		});
 		if (Platform.isMobile) {
 			const pillPreview = pills.createSpan({ cls: 'ff10k-pill', text: 'preview' });
 			pillPreview.toggleClass('is-active', this.state.previewOpen);
@@ -321,6 +338,7 @@ export class FastFindModal extends Modal {
 		this.pillAll.addEventListener('click', () => this.setMode('all'));
 		this.pillFiles.addEventListener('click', () => this.setMode('filesOnly'));
 		this.pillLang.addEventListener('click', () => this.toggleLanguages());
+		this.pillImages.addEventListener('click', () => this.toggleImages());
 
 		const body = contentEl.createDiv({ cls: 'ff10k-body' });
 		this.resultsEl = body.createDiv({ cls: 'ff10k-results' });
@@ -336,6 +354,8 @@ export class FastFindModal extends Modal {
 			},
 			(markdown, el) => MarkdownRenderer.render(this.app, markdown, el, this.state.hits[this.state.selected]?.path ?? '', this.renderComponent),
 		);
+		this.preview.embeds = (path) => embeddedIn(this.app.metadataCache.resolvedLinks, path);
+		this.preview.onOpenNote = (path) => void this.openPath(path);
 		if (this.pillMatches) {
 			const pill = this.pillMatches;
 			pill.toggleClass('is-active', this.preview.matchesOnly);
@@ -366,6 +386,12 @@ export class FastFindModal extends Modal {
 				this.renderStatus();
 				if (s.done) this.search(); // indexing finished while open: refresh
 			}) ?? null;
+		// OCR progress in the header; the `+images` pill appears once text is in the engine
+		this.unsubscribeExtract =
+			this.plugin.extract?.onStatus(() => {
+				this.updatePills();
+				this.renderStatus();
+			}) ?? null;
 		this.updatePills();
 		this.renderStatus();
 		this.search();
@@ -383,6 +409,8 @@ export class FastFindModal extends Modal {
 		this.leaveSimilar();
 		this.unsubscribeStatus?.();
 		this.unsubscribeStatus = null;
+		this.unsubscribeExtract?.();
+		this.unsubscribeExtract = null;
 		if (this.cssChangeRef) this.app.workspace.offref(this.cssChangeRef);
 		this.cssChangeRef = null;
 		this.contentEl.empty();
@@ -409,8 +437,7 @@ export class FastFindModal extends Modal {
 			nextMatch: () => this.jumpMatch(1),
 			prevMatch: () => this.jumpMatch(-1),
 			toggleMatchesOnly: () => this.toggleMatchesOnly(),
-			// the pill and the filtering come with the image/PDF UI
-			toggleImages: () => undefined,
+			toggleImages: () => this.toggleImages(),
 			showHelp: () => this.toggleHelp(),
 			openAll: () => void this.openAll(),
 			toggleLanguages: () => this.toggleLanguages(),
@@ -470,7 +497,7 @@ export class FastFindModal extends Modal {
 			this.engineDead('disposed');
 			return Promise.resolve();
 		}
-		return engine.search(query, this.state.mode, LIMIT, this.state.debug).then(
+		return engine.search(query, this.state.mode, LIMIT, this.state.debug, this.state.extractedOn).then(
 			(res) => {
 				if (this.closed || id !== this.seq || query !== this.inputEl.value) return;
 				const t0 = performance.now();
@@ -597,7 +624,8 @@ export class FastFindModal extends Modal {
 			return;
 		}
 		const ms = Math.round(this.state.elapsedUs / 1000);
-		this.statusEl.setText(`${this.state.hits.length} / ${this.state.totalDocs.toLocaleString()} · ${ms === 0 ? '<1' : ms} ms`);
+		const ocr = ocrProgress(this.plugin.extract?.status);
+		this.statusEl.setText(`${this.state.hits.length} / ${this.state.totalDocs.toLocaleString()} · ${ms === 0 ? '<1' : ms} ms${ocr ? ` · ${ocr}` : ''}`);
 	}
 
 	private renderFooter(el: HTMLElement): void {
@@ -617,6 +645,7 @@ export class FastFindModal extends Modal {
 			[[km.focusSimilar, km.panelRight], 'similar notes'],
 			[[km.toggleDebug], 'why ranked'],
 			[[km.toggleLanguages], 'languages'],
+			[[km.toggleImages], 'images'],
 			[[km.openAll], 'open all'],
 			[[km.clearQuery], 'clear'],
 			[[km.showHelp], 'help'],
@@ -850,6 +879,16 @@ export class FastFindModal extends Modal {
 		this.pillAll.toggleClass('is-active', this.state.mode === 'all');
 		this.pillFiles.toggleClass('is-active', this.state.mode === 'filesOnly');
 		this.pillLang.toggleClass('is-active', this.plugin.languagesActive);
+		this.pillImages.toggle(this.plugin.extract?.hasExtracted() ?? false);
+		this.pillImages.toggleClass('is-active', this.state.extractedOn);
+	}
+
+	/** Ctrl+I: image and PDF rows on/off for this session (only while the engine has their text). */
+	private toggleImages(): void {
+		if (!(this.plugin.extract?.hasExtracted() ?? false)) return;
+		this.state.extractedOn = !this.state.extractedOn;
+		this.updatePills();
+		this.search();
 	}
 
 	/** Ctrl+L: language expansion on/off for this session (the config change precedes the search in the worker queue). */

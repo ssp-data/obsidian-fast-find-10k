@@ -194,6 +194,11 @@ export class ExtractService {
 		return { native, wasmReady };
 	}
 
+	/** The engine holds image or PDF text right now (the search shows its `+images` pill). */
+	hasExtracted(): boolean {
+		return this.pushed.size > 0;
+	}
+
 	onStatus(cb: (s: ExtractStatus) => void): () => void {
 		this.listeners.add(cb);
 		return () => this.listeners.delete(cb);
