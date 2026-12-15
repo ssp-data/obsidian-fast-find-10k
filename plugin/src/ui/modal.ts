@@ -250,6 +250,7 @@ export class FastFindModal extends Modal {
 	}
 
 	onOpen(): void {
+		this.plugin.extract?.pauseForSearch(true); // keep the machine quiet while searching
 		this.modalEl.addClass('ff10k-modal');
 		this.modalEl.toggleClass('ff10k-preview-hidden', !this.state.previewOpen);
 		this.modalEl.toggleClass('ff10k-mobile', Platform.isMobile);
@@ -373,6 +374,7 @@ export class FastFindModal extends Modal {
 	}
 
 	onClose(): void {
+		this.plugin.extract?.pauseForSearch(false);
 		this.renderComponent.unload();
 		this.closed = true;
 		this.plugin.rememberQuery(this.inputEl.value);
