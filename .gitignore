@@ -12,6 +12,7 @@ plugin/*.map
 plugin/pkg/
 plugin/wasm/
 dist/
+dist-dev/
 
 # wasm-bindgen output
 crates/ff10k-wasm/pkg/
