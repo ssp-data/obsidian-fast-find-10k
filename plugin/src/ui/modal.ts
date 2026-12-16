@@ -344,6 +344,7 @@ export class FastFindModal extends Modal {
 		this.resultsEl = body.createDiv({ cls: 'ff10k-results' });
 		const right = body.createDiv({ cls: 'ff10k-right' });
 		this.previewEl = right.createDiv({ cls: 'ff10k-preview' });
+		const embedsEl = right.createDiv({ cls: 'ff10k-embeds is-collapsed' });
 		this.renderComponent.load();
 		this.preview = new Preview(
 			this.previewEl,
@@ -353,6 +354,7 @@ export class FastFindModal extends Modal {
 				return file ? this.app.vault.getResourcePath(file) : null;
 			},
 			(markdown, el) => MarkdownRenderer.render(this.app, markdown, el, this.state.hits[this.state.selected]?.path ?? '', this.renderComponent),
+			embedsEl,
 		);
 		this.preview.embeds = (path) => embeddedIn(this.app.metadataCache.resolvedLinks, path);
 		this.preview.onOpenNote = (path) => void this.openPath(path);
