@@ -35,8 +35,20 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 const DETECT_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 120_000;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type NodeRequire = (id: string) => any;
+/** The slice of Node's `child_process` and `os` this file uses (no @types/node in the bundle). */
+interface ChildProcessModule {
+	execFile(
+		file: string,
+		args: string[],
+		opts: { env?: Record<string, string | undefined>; timeout?: number; maxBuffer?: number; signal?: AbortSignal; windowsHide?: boolean },
+		cb: (err: Error | null, stdout: string, stderr: string) => void,
+	): { pid?: number };
+}
+interface OsModule {
+	setPriority(pid: number, priority: number): void;
+	constants: { priority: { PRIORITY_BELOW_NORMAL: number } };
+}
+type NodeRequire = (id: string) => unknown;
 function nodeRequire(): NodeRequire | null {
 	if (typeof window === 'undefined') return null;
 	const r = (window as unknown as { require?: NodeRequire }).require;
@@ -50,7 +62,7 @@ export function nodeExec(isDesktop: boolean): ExecFn | null {
 	if (!req) return null;
 	return (file, args, opts) =>
 		new Promise((resolve, reject) => {
-			const cp = req('child_process');
+			const cp = req('child_process') as ChildProcessModule;
 			const child = cp.execFile(
 				file,
 				args,
@@ -61,7 +73,7 @@ export function nodeExec(isDesktop: boolean): ExecFn | null {
 				},
 			);
 			try {
-				const os = req('os');
+				const os = req('os') as OsModule;
 				if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
 			} catch {
 				// priority is best effort
