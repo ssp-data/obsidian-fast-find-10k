@@ -24,7 +24,7 @@ DIST       := $(PLUGIN_DIR)/dist
 ASSETS     := $(DIST)/main.js $(DIST)/manifest.json $(DIST)/styles.css
 CLI        := target/release/ff10k
 
-.PHONY: build wasm plugin cli test test-rust test-plugin install uninstall recall release release-notes release-local check-clean clean
+.PHONY: build wasm plugin cli test test-rust test-plugin install uninstall install-dev uninstall-dev recall release release-notes release-local check-clean clean
 
 build: wasm plugin
 
@@ -58,6 +58,21 @@ install: build
 uninstall:
 	@test -n "$(VAULT)" || { echo "usage: make uninstall VAULT=<path to vault>"; exit 1; }
 	rm -rf "$(VAULT)/.obsidian/plugins/fast-find"
+
+# A second, separate plugin next to an installed release: id `fast-find-dev`, folder
+# `fast-find-dev`, own data.json (defaults), the release's folder and settings untouched.
+# Enable only one of the two at a time (they share the note cache in IndexedDB).
+install-dev: build
+	@test -n "$(VAULT)" || { echo "usage: make install-dev VAULT=<path to vault>"; exit 1; }
+	@test -d "$(VAULT)/.obsidian" || { echo "$(VAULT) has no .obsidian folder"; exit 1; }
+	mkdir -p "$(DIST)-dev" "$(VAULT)/.obsidian/plugins/fast-find-dev"
+	node -e 'const m=require("$(abspath $(DIST))/manifest.json"); m.id="fast-find-dev"; m.name="Fast Find 10K (dev)"; require("fs").writeFileSync("$(abspath $(DIST))-dev/manifest.json", JSON.stringify(m,null,"\t")+"\n")'
+	ln -sf "$(abspath $(DIST))/main.js" "$(abspath $(DIST))/styles.css" "$(abspath $(DIST))-dev/manifest.json" "$(VAULT)/.obsidian/plugins/fast-find-dev/"
+	@echo "installed into $(VAULT)/.obsidian/plugins/fast-find-dev — disable 'Fast Find 10K', enable 'Fast Find 10K (dev)'"
+
+uninstall-dev:
+	@test -n "$(VAULT)" || { echo "usage: make uninstall-dev VAULT=<path to vault>"; exit 1; }
+	rm -rf "$(VAULT)/.obsidian/plugins/fast-find-dev"
 
 recall: cli
 	@test -n "$(VAULT)" || { echo "usage: make recall VAULT=<path to vault> [EVERY=10]"; exit 1; }

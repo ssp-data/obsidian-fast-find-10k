@@ -3,6 +3,7 @@ import workerSource from 'virtual:worker-source';
 import { NoteCache } from './cache';
 import { setDebugLogging } from './debug';
 import { EngineClient } from './engine-client';
+import { defaultDeps, ExtractService } from './extract';
 import { FrecencyTracker } from './frecency';
 import { Indexer } from './indexer';
 import type { Mode } from './protocol';
@@ -19,6 +20,8 @@ export default class FastFindPlugin extends Plugin {
 	indexer: Indexer | null = null;
 	frecency: FrecencyTracker | null = null;
 	bridge: SmartConnectionsBridge | null = null;
+	/** Image OCR and PDF text; starts once the notes are indexed. */
+	extract: ExtractService | null = null;
 	private stopGhosts: (() => void) | null = null;
 	private modal: FastFindModal | null = null;
 	private ready: Promise<void> = Promise.resolve();
@@ -175,6 +178,10 @@ export default class FastFindPlugin extends Plugin {
 			);
 		});
 		this.stopGhosts = watchGhosts(this.app, engine, indexer);
+		const extract = new ExtractService(this.app, this, engine, defaultDeps(this.app, Platform.isDesktopApp));
+		this.extract = extract;
+		// subscribes before the indexer runs: the stored text goes to the engine after `done`
+		extract.start().catch((e: unknown) => console.error('Fast Find 10K: text extraction failed', e));
 		indexer.start().catch((e: unknown) => console.error('Fast Find 10K: indexing failed', e));
 		// Smart Connections loads its env late; the bridge polls for it and then hands over the vectors
 		this.app.workspace.onLayoutReady(() => this.bridge?.start());
@@ -191,6 +198,8 @@ export default class FastFindPlugin extends Plugin {
 		this.stopGhosts = null;
 		this.frecency?.dispose();
 		this.frecency = null;
+		void this.extract?.stop(); // kills OCR processes, terminates WASM workers, flushes the store
+		this.extract = null;
 		this.indexer?.dispose();
 		this.indexer = null;
 		this.engine?.dispose();

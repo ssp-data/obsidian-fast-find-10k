@@ -19,7 +19,7 @@ async function load(entry) {
 	return import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
 }
 
-const { classifyLines, segmentLine, queryTerms, imageEmbed, richBlocks, excalidrawExports, visibleLines, MAX_LINE_CHARS, MAX_LINE_STYLES } = await load('src/ui/preview.ts');
+const { classifyLines, segmentLine, queryTerms, imageEmbed, richBlocks, excalidrawExports, visibleLines, embeddedIn, createSettle, MAX_LINE_CHARS, MAX_LINE_STYLES } = await load('src/ui/preview.ts');
 
 test('matches only: each match line with one line of context, bounds respected', () => {
 	assert.deepEqual(visibleLines([2, 7], 10), [false, true, true, true, false, false, true, true, true, false]);
@@ -210,4 +210,36 @@ test('terms of up to three letters mark whole words only; longer terms still mar
 	assert.deepEqual(segmentLine('aid ai AI-first', ['ai'], b(), false), [seg('aid '), seg('ai', null, true), seg(' '), seg('AI', null, true), seg('-first')]);
 	assert.deepEqual(segmentLine('Straße 5', ['de'], b(), false), [seg('Straße 5')]);
 	assert.deepEqual(segmentLine('codebase', ['code'], b(), false), [seg('code', null, true), seg('base')]);
+});
+
+test('embedded in: notes whose resolved links point at the file, sorted, the file itself excluded', () => {
+	const links = {
+		'z/Zettelkasten.md': { 'Assets/a.png': 2, 'Other.md': 1 },
+		'Atomic notes.md': { 'Assets/a.png': 1 },
+		'Unrelated.md': { 'Assets/b.png': 1 },
+		'Empty.md': {},
+	};
+	assert.deepEqual(embeddedIn(links, 'Assets/a.png'), ['Atomic notes.md', 'z/Zettelkasten.md']);
+	assert.deepEqual(embeddedIn(links, 'Assets/none.png'), []);
+	assert.deepEqual(embeddedIn({}, 'Assets/a.png'), []);
+});
+
+test('settle: only the last scheduled job runs, after the delay; cancel drops it', () => {
+	const timers = new Map();
+	let next = 1;
+	const fake = { set: (fn, ms) => { timers.set(next, { fn, ms }); return next++; }, clear: (id) => timers.delete(id) };
+	const ran = [];
+	const s = createSettle(250, fake);
+	s.schedule(() => ran.push('a'));
+	s.schedule(() => ran.push('b')); // selection moved: a is dropped
+	assert.equal(timers.size, 1);
+	const [[id, only]] = [...timers];
+	assert.equal(only.ms, 250);
+	timers.delete(id); // fired
+	only.fn();
+	assert.deepEqual(ran, ['b']);
+	s.schedule(() => ran.push('c'));
+	s.cancel();
+	assert.equal(timers.size, 0);
+	assert.deepEqual(ran, ['b']);
 });

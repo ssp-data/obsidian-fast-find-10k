@@ -1,7 +1,7 @@
 // Message protocol between the UI thread (EngineClient) and the engine worker,
 // plus TS mirrors of the ff10k-core serde types (camelCase; Field/MatchKind are PascalCase).
 
-export type Field = 'Title' | 'Alias' | 'H1' | 'H2' | 'H3' | 'Tag' | 'Link' | 'Path' | 'Body' | 'Property';
+export type Field = 'Title' | 'Alias' | 'H1' | 'H2' | 'H3' | 'Tag' | 'Link' | 'Path' | 'Body' | 'Property' | 'Extracted';
 export type MatchKind = 'Exact' | 'Prefix' | 'Fuzzy';
 export type Mode = 'all' | 'filesOnly';
 export type PartialMode = 'whenFew' | 'always' | 'never';
@@ -18,6 +18,8 @@ export interface Weights {
 	body: number;
 	/** Frontmatter properties (keys and values), content tier. */
 	property: number;
+	/** Text recognised in images and PDFs, content tier. */
+	extracted: number;
 }
 
 export interface EngineConfig {
@@ -43,6 +45,8 @@ export interface SearchOptions {
 	limit: number;
 	nowSecs: number;
 	debug: boolean;
+	/** Include image and PDF rows (the engine defaults to true when absent). */
+	extracted?: boolean;
 }
 
 export interface HeadingHit {
@@ -123,6 +127,9 @@ export interface DocInput {
 	text: string;
 }
 
+/** Text recognised in an image or PDF, keyed by its vault path. */
+export type ExtractedDoc = DocInput;
+
 export interface AccessEntry {
 	path: string;
 	ts: number[];
@@ -139,10 +146,11 @@ export type Req =
 	| { t: 'init'; id: number; config: EngineConfig }
 	| { t: 'config'; config: EngineConfig }
 	| { t: 'upsert'; docs: DocInput[] }
+	| { t: 'upsertExtracted'; docs: DocInput[] }
 	| { t: 'remove'; paths: string[] }
 	| { t: 'clear' }
 	| { t: 'rename'; old: string; new: string }
-	| { t: 'search'; id: number; query: string; mode: Mode; limit: number; debug: boolean }
+	| { t: 'search'; id: number; query: string; mode: Mode; limit: number; debug: boolean; extracted?: boolean }
 	| { t: 'similar'; id: number; path: string; limit: number; minScore: number }
 	| { t: 'semantic'; id: number; vec: Float32Array; limit: number; minScore: number }
 	| { t: 'ghosts'; ghosts: Ghost[] }

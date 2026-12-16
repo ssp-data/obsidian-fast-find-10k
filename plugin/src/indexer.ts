@@ -7,6 +7,7 @@ import type { EngineClient } from './engine-client';
 import type { DocInput } from './protocol';
 import { debugLog } from './debug';
 import type { FastFindSettings } from './settings';
+import { extractKind } from './extract/files';
 
 export interface IndexStatus {
 	/** Docs in the engine (from its latest `upserted` reply). */
@@ -51,6 +52,11 @@ export function isIndexedExtension(ext: string): boolean {
 /** Pure exclusion rule: dot-folders/files anywhere, other extensions, Obsidian "Excluded files", plugin globs. */
 export function isExcludedPath(path: string, isUserIgnored: (p: string) => boolean, globs: RegExp[]): boolean {
 	if (!isIndexedExtension(path.slice(path.lastIndexOf('.') + 1))) return true;
+	return isIgnoredPath(path, isUserIgnored, globs);
+}
+
+/** The exclusion rule without the extension check (images and PDFs use it too). */
+export function isIgnoredPath(path: string, isUserIgnored: (p: string) => boolean, globs: RegExp[]): boolean {
 	if (path.startsWith('.') || path.includes('/.')) return true;
 	if (isUserIgnored(path)) return true;
 	return globs.some((g) => g.test(path));
@@ -62,11 +68,17 @@ interface MetadataCacheWithIgnore {
 
 type Pending = 'upsert' | 'delete';
 
+/** Receives coalesced image/PDF events (a rename comes at once, as `upsert` with `oldPath`). */
+export type ExtractEventSink = (kind: Pending, path: string, oldPath?: string) => void;
+
 export class Indexer {
 	status: IndexStatus = { indexed: 0, total: 0, done: false };
 	private globs: RegExp[];
 	private readonly listeners = new Set<(s: IndexStatus) => void>();
 	private readonly timers = new Map<string, { kind: Pending; timer: number }>();
+	/** Coalescing timers of image/PDF events (separate from the notes'). */
+	private readonly extractTimers = new Map<string, number>();
+	private extractSink: ExtractEventSink | null = null;
 	/** Paths currently sent to the engine. */
 	private readonly inEngine = new Set<string>();
 	private run: Promise<void> = Promise.resolve();
@@ -89,6 +101,17 @@ export class Indexer {
 	isExcluded(path: string): boolean {
 		const mc = this.app.metadataCache as unknown as MetadataCacheWithIgnore;
 		return isExcludedPath(path, (p) => mc.isUserIgnored(p), this.globs);
+	}
+
+	/** Like `isExcluded`, for any file type (images and PDFs). */
+	isExcludedFile(path: string): boolean {
+		const mc = this.app.metadataCache as unknown as MetadataCacheWithIgnore;
+		return isIgnoredPath(path, (p) => mc.isUserIgnored(p), this.globs);
+	}
+
+	/** Routes image and PDF vault events to `sink`, coalesced like notes. */
+	setExtractSink(sink: ExtractEventSink | null): void {
+		this.extractSink = sink;
 	}
 
 	/** Subscribes to status changes; returns the unsubscribe function. */
@@ -126,12 +149,19 @@ export class Indexer {
 	handleEvents(): EventRef[] {
 		const vault = this.app.vault;
 		const isNote = (f: TAbstractFile): f is TFile => f instanceof TFile && isIndexedExtension(f.extension);
+		const isExtract = (f: TAbstractFile): f is TFile => f instanceof TFile && extractKind(f.path) !== null;
+		const route = (f: TAbstractFile, kind: Pending) => {
+			if (isNote(f)) this.schedule(f.path, kind);
+			else if (isExtract(f)) this.scheduleExtract(f.path, kind);
+		};
 		return [
-			vault.on('create', (f) => isNote(f) && this.schedule(f.path, 'upsert')),
-			vault.on('modify', (f) => isNote(f) && this.schedule(f.path, 'upsert')),
-			vault.on('delete', (f) => isNote(f) && this.schedule(f.path, 'delete')),
+			vault.on('create', (f) => route(f, 'upsert')),
+			vault.on('modify', (f) => route(f, 'upsert')),
+			vault.on('delete', (f) => route(f, 'delete')),
 			vault.on('rename', (f, oldPath) => {
-				if (f instanceof TFile) this.onRename(oldPath, f.path);
+				if (!(f instanceof TFile)) return;
+				this.onRename(oldPath, f.path);
+				this.onExtractRename(oldPath, f.path);
 			}),
 		];
 	}
@@ -140,6 +170,9 @@ export class Indexer {
 		this.disposed = true;
 		for (const { timer } of this.timers.values()) window.clearTimeout(timer);
 		this.timers.clear();
+		for (const timer of this.extractTimers.values()) window.clearTimeout(timer);
+		this.extractTimers.clear();
+		this.extractSink = null;
 		this.listeners.clear();
 	}
 
@@ -246,6 +279,32 @@ export class Indexer {
 			void this.flush(path, kind).catch((e: unknown) => console.error('[ff10k] update failed', path, e));
 		}, COALESCE_MS);
 		this.timers.set(path, { kind, timer });
+	}
+
+	private scheduleExtract(path: string, kind: Pending): void {
+		const prev = this.extractTimers.get(path);
+		if (prev !== undefined) window.clearTimeout(prev);
+		const timer = window.setTimeout(() => {
+			this.extractTimers.delete(path);
+			if (!this.disposed) this.extractSink?.(kind, path);
+		}, COALESCE_MS);
+		this.extractTimers.set(path, timer);
+	}
+
+	/** A rename involving an image or PDF: the sink decides (exclusions, kind changes). */
+	private onExtractRename(oldPath: string, newPath: string): void {
+		const oldKind = extractKind(oldPath);
+		const newKind = extractKind(newPath);
+		if (!oldKind && !newKind) return;
+		const pending = this.extractTimers.get(oldPath);
+		if (pending !== undefined) {
+			window.clearTimeout(pending);
+			this.extractTimers.delete(oldPath);
+		}
+		if (this.disposed || !this.extractSink) return;
+		if (oldKind && newKind) this.extractSink('upsert', newPath, oldPath);
+		else if (oldKind) this.extractSink('delete', oldPath);
+		else this.scheduleExtract(newPath, 'upsert');
 	}
 
 	private async flush(path: string, kind: Pending): Promise<void> {

@@ -445,6 +445,27 @@
 	object-fit: contain;
 }
 
+/* an image result: the picture itself, as wide as the preview, up to about half its height */
+.ff10k-preview-file .ff10k-preview-img {
+	max-height: 45vh;
+}
+
+/* until the picture loads (after the selection settles) a box of the preview width holds its room */
+.ff10k-preview-file.is-pending {
+	height: min(45vh, 240px);
+	border-radius: var(--radius-s);
+	background: var(--ff10k-selected-bg);
+}
+
+.ff10k-mobile .ff10k-preview-file.is-pending {
+	height: 22vh;
+}
+
+/* the phone preview is short: leave room for the text under the picture */
+.ff10k-mobile .ff10k-preview-file .ff10k-preview-img {
+	max-height: 22vh;
+}
+
 .ff10k-preview-head {
 	position: sticky;
 	top: 0;
@@ -530,6 +551,33 @@
 .ff10k-preview-empty {
 	color: var(--ff10k-faint);
 	font-style: italic;
+}
+
+/* Image / PDF preview: the notes that embed the file, under its recognised text */
+.ff10k-embeds {
+	margin-top: var(--size-4-3);
+	padding-top: var(--size-4-2);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.ff10k-embeds-label {
+	font-size: var(--ff10k-fs-smaller);
+	color: var(--ff10k-faint);
+	margin-bottom: var(--size-4-1);
+}
+
+.ff10k-embeds-row {
+	padding: 2px var(--size-4-1);
+	border-radius: var(--radius-s);
+	color: var(--ff10k-accent);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+
+.ff10k-embeds-row:hover {
+	background: var(--ff10k-selected-bg);
 }
 
 /* Similar notes panel */

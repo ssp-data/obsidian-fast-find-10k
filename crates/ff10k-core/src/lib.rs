@@ -1,4 +1,5 @@
 pub mod canvas;
+pub mod extracted;
 pub mod normalize;
 pub mod tokenize;
 pub mod markdown;

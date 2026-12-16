@@ -250,12 +250,115 @@ the corpus is 3 MB); vector scan 10k × 384. Medians:
 | query `obsidian troubelshoot` (fuzzy) | 3.02 ms | 2.39 ms |
 | vector scan 10k × 384 | 0.568 ms | 0.559 ms |
 
+## Image and PDF text (0.3, unreleased)
+
+Measured 2026-12-15 on `trouble-tags-testvault` (21,149 notes, 107 MB of markdown, 900 images and
+the sample PDFs), AMD Ryzen AI 9 HX 370 (24 logical cores), Tesseract 5.5.3, language `eng`.
+
+### OCR speed, native Tesseract
+
+`scripts/measure-ocr.mjs` runs the extractor's call (`tesseract <file> stdout -l eng tsv`,
+`OMP_THREAD_LIMIT=1`) over all 900 images with N processes at once, and applies the same noise
+filter (confidence >= 70, >= 3 letters or a number of >= 2 digits). The images are mostly 1200 px
+cover images and screenshots (median long side 1,200 px, 10 % above 2,500 px, largest 8,628 px).
+
+| Workers | 900 images | Images / s | Average | Median | Slowest |
+|---|---|---|---|---|---|
+| 1 | 255.0 s | 3.5 | 283 ms | 233 ms | 10.2 s |
+| 2 | 143.8 s | 6.3 | 319 ms | 258 ms | 10.9 s |
+| 4 | 81.2 s | 11.1 | 338 ms | 275 ms | 11.6 s |
+
+Two workers are 1.8x, four 3.1x of one. The plugin itself did the 900 images in 83.6 s with four
+workers (including reading the file list, the store writes and the engine upserts), and a query
+for `kafka` took 7-9 ms in the engine while that ran: the OCR processes run below normal
+priority and the queue pauses while the finder is open.
+
+The built-in WASM engine (tesseract.js) takes 2.2-2.6 s per screenshot in one worker, about
+8x native with one process; its download is 8.3 MB for `eng` + `deu` (7.0 MB for `eng`).
+
+### The owner's vault, estimated
+
+7,680 images (3.0 GB), 50 PDFs (58 MB). Per-image times from the table above, scaled by the
+count; not measured on that vault.
+
+| Engine | Test-vault mix | If every image is above 2,500 px |
+|---|---|---|
+| Native, 1 worker | 36 min | |
+| Native, 2 workers | 20 min | |
+| Native, 4 workers | 12 min | 35 min (0.28 s per image at 4 workers, measured on the 92 large images) |
+| WASM, 2 workers | 2.4-2.8 h | |
+| WASM, 4 workers | 1.2-1.4 h | |
+
+The first run happens once; afterwards only new or changed files are read. PDF text layers cost
+milliseconds per page (a 231-page PDF: 79,674 characters in 326 ms), so the 50 PDFs add well under
+a minute.
+
+### The text store and the search
+
+`extracted-text.json` of the test vault: 920 entries (772 with text, the rest `empty`), 552 KB,
+about 600 bytes per entry. The owner's 7,680 images come to roughly 3-5 MB next to 27 MB of notes.
+
+| | Without the store | With the store |
+|---|---|---|
+| Docs in the engine (CLI) | 21,147 | 21,919 |
+| Plugin reload to fully indexed, 3 runs (Obsidian) | 4,479 / 4,266 / 4,279 ms | 4,379 / 4,319 / 4,276 ms |
+| Worker memory (`wasmBytes`) | 547.1 MB | 548.9 MB (+1.8 MB) |
+
+The stored text goes to the engine after the note index is done, so "searchable" and "fully
+indexed" do not move. Queries, `ff10k bench` (200 runs, p50 / p95, pinned, run twice):
+
+| Query | Without | With `--extracted` |
+|---|---|---|
+| `ai` | 6.9 / 8.1 ms | 6.0 / 8.5 ms |
+| `data engineering` | 28.7 / 31.0 ms | 25.5 / 28.3 ms |
+| `data engineer ai` | 20.9 / 23.1 ms | 18.7 / 19.7 ms |
+| `obsidian troubelshoot` | 32.6 / 34.6 ms | 27.0 / 28.2 ms |
+| `path:resources` | 3.2 / 3.8 ms | 3.3 / 3.9 ms |
+
+The store makes no query slower. The few per cent the other way are not a gain of the images:
+the upserts warm the engine's lazy structures before the first query. These times are higher than
+in the sections above because this vault now holds 21k notes and the machine was in use.
+`kafka` as the first query of a fresh CLI process: 107 ms without, 99 ms with (98 candidates
+against 97: one image row).
+
+Cost of the store on the main thread, measured in Obsidian (`adapter.read`, `JSON.parse`,
+`JSON.stringify`, median of 5):
+
+| Store | Read | Parse | Stringify |
+|---|---|---|---|
+| 552 KB (920 entries) | 0.8 ms | 1.0 ms | 1.4 ms |
+| 3.9 MB (6,440 entries, the same store seven times) | | 6.7 ms | 8.9 ms |
+
+For the owner's vault that is about 8 ms to load at start and about 10 ms per flush (a flush
+re-reads the file on disk to merge with other devices, so call it 25 ms; every 50 files or 30 s).
+
+### Downscale to 2,500 px: rejected
+
+Question: would OCR on an in-memory copy capped at 2,500 px on the long side be faster without
+changing the text? All 92 test-vault images above 2,500 px, full size against a copy made with
+`magick <file> -delete 1--1 -resize 2500x2500\> png:-` and piped to `tesseract stdin` (four
+workers each; the copies exist only in the pipe).
+
+| | Full size | 2,500 px |
+|---|---|---|
+| Kept words | 2,356 | 1,129 |
+| Jaccard overlap of kept words, mean per image | | 0.81 |
+| Jaccard overlap, all words pooled | | 0.37 |
+| Wall time, 92 images | 25.4 s | 52.2 s |
+
+The rule was overlap >= 0.98 and time down >= 30 %; both fail. Diagrams and slides lose most
+(`Zettelkasten_Class_Diagram.png` 376 words to 2, `Zettelkasten_history` 141 to 9). The time
+includes `magick` decoding and encoding a PNG, which a canvas-based copy in the plugin would not
+pay, but the overlap is the reason: accuracy comes first, so images are read at full size.
+
 ## How to measure
 
 ```sh
 taskset -c 2 target/release/ff10k profile <vault>   # ingest split + engine heap
 taskset -c 2 target/release/ff10k bench <vault>     # query p50/p95
 taskset -c 2 cargo bench -p ff10k-core              # criterion
+node scripts/measure-ocr.mjs <list.txt> <workers> <out.json> [maxLongSide]   # native OCR speed
+target/release/ff10k bench <vault> --extracted <vault>/.obsidian/plugins/fast-find/extracted-text.json
 ```
 
 In Obsidian (see docs/dev-checklist.md): the `[ff10k] indexed … in N ms` console line after a

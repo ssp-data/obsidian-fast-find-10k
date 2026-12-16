@@ -149,6 +149,65 @@ The cache has a schema version; on mismatch (or a corrupt database) it is droppe
 from the files. If IndexedDB cannot be opened at all, the plugin runs without a cache: slower
 start, same search.
 
+## Images and PDFs: extracted text
+
+Opt-in (Settings → Image and PDF text). The engine never reads a binary file: the plugin turns
+images and PDFs into text and hands that text to the engine as one more document per file.
+
+```mermaid
+flowchart LR
+  Done["note index done"] --> Push["push stored text<br/>(batches of 500)"]
+  Done --> Diff["diff vault files vs store<br/>path + mtime + size"]
+  Diff --> Q["queue: PDFs first, newest first,<br/>N workers, 120 s timeout"]
+  Q -- image --> E{engine}
+  E -- found --> N["native tesseract<br/>one process per image, tsv"]
+  E -- not found --> W["tesseract.js in its own Web Worker<br/>(one-time download, SHA-256 checked)"]
+  Q -- pdf --> P["pdf.js text layer, page by page"]
+  N --> Fl["confidence filter<br/>>= 70, >= 3 letters or >= 2 digits"]
+  W --> Fl
+  Fl --> S[("extracted-text.json<br/>in the plugin folder")]
+  P --> S
+  S --> U["engine.upsertExtracted<br/>(search worker)"]
+  Ev["vault events<br/>(500 ms coalescing)"] --> Q
+```
+
+- **The store** is a JSON file, `<plugin folder>/extracted-text.json`: per path `mtime`, `size`,
+  engine, languages, `status` (`ok`, `empty`, `failed`), the text and the time. `empty` and
+  `failed` are stored too, so a photo with no readable words is not retried until the file
+  changes. It is a file rather than IndexedDB so that the cache's schema bumps and "Rebuild
+  index" cannot touch it, and so that a file sync that copies the plugin folder can carry it to a
+  phone (Obsidian Sync may copy only a plugin's own files). Writes go to a temp file
+  and are renamed; a flush merges with what is on disk, so two devices do not overwrite each
+  other. It is loaded once at start (a few ms for several MB) and flushed every 50 files or 30 s
+  and on unload.
+- **The queue** (`extract/queue.ts`) runs jobs with the configured number of workers, skips
+  images under 2 KB, stores a timeout or error as `failed`, and pauses while the finder is open or
+  when the user pauses it. Nothing runs before the note index is done, so the start is not
+  delayed. New, changed, renamed and deleted files come from the same vault events as notes,
+  routed by the indexer to the extraction service; a rename with unchanged size and mtime moves
+  the store entry without new OCR.
+- **The extractors** share one noise filter (`extract/tsv.ts`): a word is kept at confidence 70
+  or more with three or more letters, or as a number of two or more digits. The native one runs
+  `tesseract <file> stdout -l <langs> tsv` with `OMP_THREAD_LIMIT=1` through `child_process`
+  (desktop only, below normal priority). The WASM one runs tesseract.js in separate Web Workers
+  so a slow image never blocks the search worker. The PDF one reads the text layer with the
+  pdf.js that Obsidian ships.
+- **How the text reaches the worker.** Once the note index reports `done`, every `ok` entry
+  goes to the search worker as an `upsertExtracted` batch; later results are pushed as they are
+  stored. The engine indexes the text in the `Extracted` field (weight 8) and the file name as
+  `Path`, never `Title`. The file kinds `Image` and `Pdf` sort after note rows within a tier and
+  stay out of the similar-notes panel.
+- **After a rebuild.** "Rebuild index" clears the engine (and the note cache), not the store.
+  The service sees the next `done` transition, drops its record of what it pushed and pushes
+  every stored entry again; a repeated `done` while already done does not push twice.
+- **Per device.** The switch ("Image and PDF text on this device", covering image OCR and PDF
+  text) is kept in Obsidian's local storage, not in `data.json`, so it is not synced. Nothing is
+  read or stored while it is off; stored text from another device is still searched.
+- **No pruning at startup.** A file missing on this device (not synced yet, or a selective sync)
+  only leaves the engine; its store entry stays. Entries go on a delete event seen by this
+  device, or by "Re-run OCR". When the disk copy lacks entries held in memory (a sync conflict
+  replaced the file), the next flush writes them back.
+
 ## Smart Connections: borrowed vectors, no second embedding run
 
 Fast Find 10K never computes embeddings. If Smart Connections is installed, one bridge module
@@ -191,4 +250,5 @@ flowchart LR
 | Indexer | `plugin/src/indexer.ts` | warm start, vault diff, event coalescing |
 | Cache | `plugin/src/cache.ts` | IndexedDB rows, frecency, query→note combos |
 | Bridge | `plugin/src/smart-connections-bridge.ts` | the only code that touches Smart Connections |
+| Extraction | `plugin/src/extract/` | store, queue, native / WASM / PDF extractors, noise filter, change detection |
 | UI | `plugin/src/ui/` | modal, results, preview, similar panel, help |

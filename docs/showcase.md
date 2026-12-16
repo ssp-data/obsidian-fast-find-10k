@@ -33,6 +33,12 @@ A drawing contributes its text elements; `type:drawing` keeps only drawings. Ask
 
 <img alt="type:drawings with the drawing marker" src="https://github.com/user-attachments/assets/2d3500e9-a420-47b3-9edd-863eb29c0ca7" />
 
+## Text inside images and PDFs
+
+An image row carries an `image` marker (`pdf` for PDFs); the preview shows the picture, the text found in it with the matches marked, and the notes that embed it. Opt-in, see "Image and PDF text" in the README.
+
+![An image found by a word inside it: the picture, the recognised text with the match highlighted, and "Embedded in"](images/ocr-image-preview.webp)
+
 ## Ribbon icon
 
 One click in the left ribbon (the drawer on mobile) opens the search; Settings → Behaviour turns it off. Asked in [#7](https://github.com/ssp-data/obsidian-fast-find-10k/issues/7) and on Reddit.

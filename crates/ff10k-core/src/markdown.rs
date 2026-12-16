@@ -25,6 +25,44 @@ pub(crate) fn title_and_segments(path: &str) -> (String, Vec<String>) {
     (title, segments)
 }
 
+/// The doc of an image or PDF from its extracted text: the file name (with extension) is the
+/// display title but is indexed as Path only; no headings, tags, links or properties. Body
+/// lines are the text's lines, verbatim (OCR text is not markdown).
+pub(crate) fn extracted_doc(path: &str, text: &str, mtime: f64) -> (Doc, Vec<u32>) {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    let mut path_segments: Vec<String> = dir.split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+    path_segments.push(stem.to_string());
+    let (mut lines, mut off, mut starts) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut start, mut at) = (0usize, 0u32);
+    for raw in text.split('\n') {
+        let l = raw.strip_suffix('\r').unwrap_or(raw);
+        off.push(start as u32 | VERBATIM);
+        starts.push(at);
+        at += l.len() as u32 + 1;
+        start += raw.len() + 1;
+        lines.push(l);
+    }
+    let body_line_src = (0..lines.len() as u32).collect();
+    let doc = Doc {
+        path: path.to_string(),
+        title: file.to_string(),
+        aliases: Vec::new(),
+        headings: Vec::new(),
+        tags: Vec::new(),
+        links: Vec::new(),
+        path_segments,
+        body: lines.join("\n"),
+        body_line_starts: starts,
+        properties: Vec::new(),
+        body_line_src,
+        mtime,
+        size: text.len() as u32,
+        word_count: 0,
+    };
+    (doc, off)
+}
+
 pub fn extract(path: &str, text: &str, mtime: f64) -> Doc {
     let (mut doc, _) = extract_note(path, text, mtime);
     doc.word_count = count_tokens(&doc.body) as u32;

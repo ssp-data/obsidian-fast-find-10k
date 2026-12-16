@@ -4,6 +4,7 @@ import type {
 	AccessEntry,
 	ComboEntry,
 	DocInput,
+	ExtractedDoc,
 	EngineConfig,
 	Ghost,
 	Mode,
@@ -53,6 +54,11 @@ export class EngineClient {
 		this.send({ t: 'upsert', docs });
 	}
 
+	/** Text recognised in images and PDFs; they join the index as `Extracted` rows. */
+	upsertExtracted(docs: ExtractedDoc[]): void {
+		this.send({ t: 'upsertExtracted', docs });
+	}
+
 	remove(paths: string[]): void {
 		this.send({ t: 'remove', paths });
 	}
@@ -67,12 +73,12 @@ export class EngineClient {
 	}
 
 	/** Resolves only for the newest search; every older pending search rejects with 'stale'. */
-	search(query: string, mode: Mode, limit: number, debug: boolean): Promise<SearchResponse> {
+	search(query: string, mode: Mode, limit: number, debug: boolean, extracted = true): Promise<SearchResponse> {
 		const id = this.nextId++;
 		this.latestSearchId = id;
 		for (const old of this.searchIds) this.reject(old, 'stale');
 		this.searchIds.add(id);
-		return this.request<SearchResponse>(id, { t: 'search', id, query, mode, limit, debug });
+		return this.request<SearchResponse>(id, { t: 'search', id, query, mode, limit, debug, extracted });
 	}
 
 	similar(path: string, limit: number, minScore: number): Promise<SimilarHit[]> {

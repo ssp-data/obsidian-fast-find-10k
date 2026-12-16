@@ -23,7 +23,7 @@ const post = (msg: Res) => scope.postMessage(msg);
 /** Quiet time after the last index mutation before the lazy query caches are rebuilt. */
 const WARM_IDLE_MS = 100;
 let warmTimer: number | null = null;
-const MUTATIONS = new Set<Req['t']>(['upsert', 'remove', 'rename', 'clear', 'ghosts']);
+const MUTATIONS = new Set<Req['t']>(['upsert', 'upsertExtracted', 'remove', 'rename', 'clear', 'ghosts']);
 
 /** Mutations clear the engine's lazy caches (fuzzy strings, backlinks: tens of ms to rebuild on
  * 10k notes). Rebuild them once the worker has been idle for a moment, so the next keystroke
@@ -94,6 +94,9 @@ async function handle(m: Req): Promise<void> {
 			post({ t: 'upserted', count, total: e.doc_count() });
 			return;
 		}
+		case 'upsertExtracted':
+			eng().upsert_extracted_batch(JSON.stringify(m.docs));
+			return;
 		case 'remove':
 			for (const p of m.paths) eng().remove(p);
 			return;
@@ -108,7 +111,7 @@ async function handle(m: Req): Promise<void> {
 				post({ t: 'results', id: m.id, res: null, stale: true });
 				return;
 			}
-			const opts = { mode: m.mode, limit: m.limit, nowSecs: Date.now() / 1000, debug: m.debug };
+			const opts = { mode: m.mode, limit: m.limit, nowSecs: Date.now() / 1000, debug: m.debug, extracted: m.extracted ?? true };
 			const t0 = performance.now();
 			const json = eng().search(m.query, JSON.stringify(opts));
 			const elapsedUs = Math.round((performance.now() - t0) * 1000);

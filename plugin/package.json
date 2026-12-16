@@ -1,6 +1,6 @@
 {
 	"name": "fast-find-10k",
-	"version": "0.2.9",
+	"version": "0.2.11",
 	"description": "Fast fuzzy search built for large vaults.",
 	"main": "dist/main.js",
 	"type": "module",
@@ -19,5 +19,8 @@
 		"esbuild": "^0.28.2",
 		"obsidian": "^1.14.4",
 		"typescript": "^7.0.2"
+	},
+	"dependencies": {
+		"tesseract.js": "7.0.0"
 	}
 }

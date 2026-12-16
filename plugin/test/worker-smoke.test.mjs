@@ -82,6 +82,14 @@ test('worker bundle answers init, upsert, search, stale and errors', async () =>
 		await new Promise((r) => setTimeout(r, 250));
 		w.postMessage({ t: 'search', id: 8, query: 'warm', mode: 'all', limit: 10, debug: false });
 		assert.equal((await waitFor((m) => m.t === 'results' && m.id === 8)).res.hits[0].title, 'Warm Note');
+		w.postMessage({ t: 'upsertExtracted', docs: [{ path: 'Assets/streaming-diagram.png', mtime: 1, text: 'Kafka Connect source sink topology' }] });
+		w.postMessage({ t: 'search', id: 9, query: 'streaming topology', mode: 'all', limit: 10, debug: false });
+		const img = (await waitFor((m) => m.t === 'results' && m.id === 9)).res.hits[0];
+		assert.equal(img.path, 'Assets/streaming-diagram.png');
+		assert.equal(img.badge, 'Extracted');
+		w.postMessage({ t: 'search', id: 10, query: 'streaming topology', mode: 'all', limit: 10, debug: false, extracted: false });
+		assert.equal((await waitFor((m) => m.t === 'results' && m.id === 10)).res.hits.some((h) => h.path.endsWith('.png')), false);
+
 		assert.equal(replies.filter((m) => m.t === 'error').length, 1, 'only the bad ghosts message errored');
 	} finally {
 		await w.terminate();

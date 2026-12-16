@@ -1,5 +1,6 @@
 // Result rows of the search modal: tier group labels and one row per hit.
 
+import { extractKind } from '../extract/files';
 import type { Hit } from '../protocol';
 import { fold, unfoldRange } from './fold';
 
@@ -68,8 +69,11 @@ export function displayHeading(text: string): string {
 		.trim();
 }
 
-/** A short label for files that are not markdown notes (`canvas`, `base`, `drawing`), '' for notes. */
+/** A short label for files that are not markdown notes (`canvas`, `base`, `drawing`, `image`,
+ * `pdf`), '' for notes. */
 export function fileKind(path: string): string {
+	const extracted = extractKind(path);
+	if (extracted) return extracted;
 	const p = path.toLowerCase();
 	if (p.endsWith('.canvas')) return 'canvas';
 	if (p.endsWith('.base')) return 'base';
@@ -84,6 +88,9 @@ export function shortFolder(folder: string, keepEnd = 2): string {
 	if (parts.length <= keepEnd + 2) return folder;
 	return [parts[0], '…', ...parts.slice(-keepEnd)].join('/');
 }
+
+/** Badge text where the field name is too long for the row (`Extracted`: image / PDF text). */
+const BADGE_LABELS: Partial<Record<Hit['badge'], string>> = { Property: 'prop', Extracted: 'text' };
 
 /** Fills `el` (an empty row div) with the hit's badge, title, context and pills. */
 export function renderRow(el: HTMLElement, hit: Hit, selected: boolean, showSimilar = true): void {
@@ -100,7 +107,7 @@ export function renderRow(el: HTMLElement, hit: Hit, selected: boolean, showSimi
 	const main = el.createDiv({ cls: 'ff10k-row-main' });
 
 	// semantic rows (tier 5) show their cosine as Smart Connections does
-	const badge = hit.isGhost ? 'link' : hit.tier === 5 ? hit.score.toFixed(2) : hit.badge === 'Property' ? 'prop' : hit.badge.toLowerCase();
+	const badge = hit.isGhost ? 'link' : hit.tier === 5 ? hit.score.toFixed(2) : BADGE_LABELS[hit.badge] ?? hit.badge.toLowerCase();
 	main.createSpan({ cls: `ff10k-badge ff10k-badge-t${Math.min(hit.tier, 5)}`, text: badge });
 
 	const title = main.createSpan({ cls: 'ff10k-title' });
@@ -114,7 +121,7 @@ export function renderRow(el: HTMLElement, hit: Hit, selected: boolean, showSimi
 		if (hit.heading && (hit.badge === 'H1' || hit.badge === 'H2' || hit.badge === 'H3')) {
 			main.createSpan({ cls: 'ff10k-heading', text: `${'#'.repeat(hit.heading.level)} ${displayHeading(hit.heading.text)}` });
 		}
-		if (hit.excerpt && (hit.badge === 'Body' || hit.badge === 'Property')) {
+		if (hit.excerpt && (hit.badge === 'Body' || hit.badge === 'Property' || hit.badge === 'Extracted')) {
 			const ex = main.createSpan({ cls: 'ff10k-excerpt' });
 			appendHighlighted(ex, hit.excerpt.text, hit.excerpt.ranges);
 		}

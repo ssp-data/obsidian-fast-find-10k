@@ -1,14 +1,15 @@
 ## What has changed?
 
-A small cosmetic release for the header of the search. The `files only` and `+languages` pills no longer carry their keyboard shortcut in the label, so the header reads as two plain mode switches. Searching, ranking and the keys themselves are unchanged.
+You can now create notes from the search on a phone or tablet. A new `+ new` pill on mobile does what Shift+Enter does on desktop. The "Already have?" create guard also comes up less often: it now appears only when a note with a matching title or alias exists, so a new note is created straight away otherwise.
 
 **Highlights**
 
-- **Shorter header pills.** The pills now read `files only` and `+languages` without the `Ctrl+F` and `Ctrl+L` suffixes. On desktop the shortcut moves into the pill's tooltip and stays in the footer hints and in the key help under `Ctrl+?`. On mobile, where the pills are tap targets and never showed a key, nothing changes.
-- **Tooltip on "files only".** Hovering the pill explains what the mode does (titles, aliases and paths only, as a Quick Switcher replacement), matching the tooltip the `+languages` pill already had.
+- **`+ new` pill on mobile.** Soft keyboards send no Shift with Enter, so phones and tablets had no way to create a note from the search. The new `+ new` pill in the pill row creates a note named after the typed text. With the search box empty, it asks for a name first.
+- **Create guard on mobile.** When similar notes exist, the "Already have?" list takes the preview's place, the keyboard closes so the list is visible, and the pill changes to `create anyway` to confirm.
+- **Create guard only for matching titles.** On every platform, Shift+Enter (or `+ new`) now shows "Already have?" only when an existing note's title or alias matches the name. Before, a close Smart Connections neighbour alone could hold up the create; now the note is created at once in that case. When the guard does come up, semantic neighbours are still listed below the title matches.
 
 **Fixes**
 
 - No user-facing bugs were fixed in this release.
 
-The pills and their keys are listed in the README under "Keys".
+The mobile layout and its pills are described in the README under "Mobile".

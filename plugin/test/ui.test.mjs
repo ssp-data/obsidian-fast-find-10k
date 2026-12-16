@@ -273,3 +273,36 @@ test('a modal key handler runs its action and swallows the event (Ctrl+R never r
 	assert.equal(ran, 1);
 	assert.deepEqual(calls.sort(), ['preventDefault', 'stopPropagation']);
 });
+
+test('file kind: images and PDFs get their marker, case-insensitive', () => {
+	assert.equal(fileKind('a/b.PNG'), 'image');
+	assert.equal(fileKind('Assets/photo.jpeg'), 'image');
+	assert.equal(fileKind('scan.TIFF'), 'image');
+	assert.equal(fileKind('x.pdf'), 'pdf');
+	assert.equal(fileKind('logo.svg'), '');
+	assert.equal(fileKind('folder.png/note.md'), '');
+});
+
+test('an extracted-text row shows its marker, the text around the hit and a `text` badge', () => {
+	const el = fakeEl();
+	const hit = { ...baseHit, path: 'Assets/zettel.png', title: 'zettel.png', titleNorm: 'zettel.png', tier: 3, badge: 'Extracted', excerpt: { text: 'Luhmann wrote notes', ranges: [[0, 7]] }, heading: null, line: 0 };
+	renderRow(el, hit, false);
+	assert.equal(el.find('ff10k-kind')?.text, 'image');
+	assert.equal(el.find('ff10k-badge')?.text, 'text');
+	assert.ok(el.find('ff10k-excerpt'), 'excerpt shown');
+});
+
+test('why ranked names the extracted field `extracted`', () => {
+	const hit = { tier: 3, score: 4, debug: { perTerm: [['luhmann', 'Extracted', 'Exact', 1]], components: [['fields', 4]] } };
+	assert.equal(formatWhy(hit), 'tier 3 · luhmann→extracted exact 1.00 · fields +4.0 · total 4.0');
+});
+
+const { ocrProgress } = await load('src/ui/modal.ts');
+
+test('header OCR progress: shown while files wait, hidden when idle', () => {
+	assert.equal(ocrProgress({ done: 120, total: 920 }), 'ocr 120 / 920');
+	assert.equal(ocrProgress({ done: 1200, total: 9000 }), `ocr ${(1200).toLocaleString()} / ${(9000).toLocaleString()}`);
+	assert.equal(ocrProgress({ done: 0, total: 0 }), '');
+	assert.equal(ocrProgress({ done: 5, total: 5 }), '');
+	assert.equal(ocrProgress(null), '');
+});
