@@ -19,5 +19,8 @@
 		"esbuild": "^0.28.2",
 		"obsidian": "^1.14.4",
 		"typescript": "^7.0.2"
+	},
+	"dependencies": {
+		"tesseract.js": "7.0.0"
 	}
 }

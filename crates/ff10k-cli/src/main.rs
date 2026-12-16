@@ -10,7 +10,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ff10k_core::engine::{Config, Engine, Hit, Mode, SearchOptions};
-use ff10k_core::golden::{ghosts, load_vault_with, read_vault_with, run_golden_with, VaultStats};
+use ff10k_core::golden::{ghosts, load_vault_with, read_vault_with, run_golden_extra, VaultStats};
 use ff10k_core::index::UpsertProfile;
 use ff10k_core::similar::SimilarReason;
 use regex::Regex;
@@ -44,6 +44,9 @@ enum Cmd {
         /// Abbreviation group, as one settings line (`"oss: open source, open-source software"`); repeatable.
         #[arg(long = "synonym")]
         synonyms: Vec<String>,
+        /// Extracted-text store (`extracted-text.json`) to index image and PDF rows from.
+        #[arg(long)]
+        extracted: Option<PathBuf>,
     },
     /// Notes similar to a note (vault-relative path).
     Similar {
@@ -53,9 +56,20 @@ enum Cmd {
         smart_env: bool,
     },
     /// Run a golden TOML file; exit 1 on failures.
-    Golden { vault: PathBuf, golden: PathBuf },
+    Golden {
+        vault: PathBuf,
+        golden: PathBuf,
+        /// Extracted-text store (`extracted-text.json`) to index image and PDF rows from.
+        #[arg(long)]
+        extracted: Option<PathBuf>,
+    },
     /// Latency benchmark.
-    Bench { vault: PathBuf },
+    Bench {
+        vault: PathBuf,
+        /// Extracted-text store (`extracted-text.json`) to index image and PDF rows from.
+        #[arg(long)]
+        extracted: Option<PathBuf>,
+    },
     /// Index a vault and print the time split across read / extract / tokenize / insert / keys.
     Profile { vault: PathBuf },
     /// Recall check over the vault's own titles: for every note (or every k-th), query its full
@@ -108,6 +122,16 @@ fn build_exclusion(app_json: &str) -> Result<Box<dyn Fn(&str) -> bool>> {
 
 fn load(vault: &Path, ex: &dyn Fn(&str) -> bool) -> Result<(Engine, VaultStats)> {
     load_vault_with(vault, ex).with_context(|| format!("loading {}", vault.display()))
+}
+
+/// Upserts every `ok` entry of an extracted-text store; returns how many.
+fn apply_extracted(engine: &mut Engine, store: &Path) -> Result<usize> {
+    let json = std::fs::read_to_string(store).with_context(|| format!("reading {}", store.display()))?;
+    let entries = ff10k_core::extracted::load_extracted_store(&json).with_context(|| format!("parsing {}", store.display()))?;
+    for (p, mtime, text) in &entries {
+        engine.upsert_extracted(p, *mtime, text);
+    }
+    Ok(entries.len())
 }
 
 fn attach_vectors(engine: &mut Engine, vault: &Path) -> Result<()> {
@@ -197,7 +221,7 @@ impl RecallTally {
     }
 
     fn record(&mut self, engine: &Engine, query: &str, path: &str, title: &str) {
-        let opts = SearchOptions { mode: Mode::All, limit: 10, now_secs: now_secs(), debug: false };
+        let opts = SearchOptions { mode: Mode::All, limit: 10, now_secs: now_secs(), debug: false, ..SearchOptions::default() };
         let r = engine.search(query, &opts);
         self.queries += 1;
         self.micros.push(r.elapsed_us);
@@ -289,9 +313,12 @@ fn main() -> Result<()> {
                 println!("rss: {:.1} MB", kb as f64 / 1024.0);
             }
         }
-        Cmd::Query { vault, query, files, debug, limit, smart_env, synonyms } => {
+        Cmd::Query { vault, query, files, debug, limit, smart_env, synonyms, extracted } => {
             let ex = exclusion(&vault)?;
             let (mut engine, _) = load(&vault, &*ex)?;
+            if let Some(store) = &extracted {
+                apply_extracted(&mut engine, store)?;
+            }
             if smart_env {
                 attach_vectors(&mut engine, &vault)?;
             }
@@ -303,6 +330,7 @@ fn main() -> Result<()> {
                 limit,
                 now_secs: now_secs(),
                 debug,
+                ..SearchOptions::default()
             };
             let r = engine.search(&query, &opts);
             println!("{} hits shown, {} candidates, {} docs, {} us", r.hits.len(), r.candidates, r.total_docs, r.elapsed_us);
@@ -372,9 +400,9 @@ fn main() -> Result<()> {
                 println!("{reason}\t{:.3}\t{}\t{}", s.score, s.title, s.path);
             }
         }
-        Cmd::Golden { vault, golden } => {
+        Cmd::Golden { vault, golden, extracted } => {
             let ex = exclusion(&vault)?;
-            let failures = run_golden_with(&vault, &golden, &*ex);
+            let failures = run_golden_extra(&vault, &golden, &*ex, extracted.as_deref());
             for f in &failures {
                 println!("FAIL {f}");
             }
@@ -425,9 +453,12 @@ fn main() -> Result<()> {
                 println!("rss: {:.1} MB", kb as f64 / 1024.0);
             }
         }
-        Cmd::Bench { vault } => {
+        Cmd::Bench { vault, extracted } => {
             let ex = exclusion(&vault)?;
-            let (engine, stats) = load(&vault, &*ex)?;
+            let (mut engine, stats) = load(&vault, &*ex)?;
+            if let Some(store) = &extracted {
+                apply_extracted(&mut engine, store)?;
+            }
             println!("docs: {}, bytes: {}", stats.docs, stats.bytes);
             let opts = SearchOptions { now_secs: now_secs(), ..SearchOptions::default() };
             for q in ["ai", "data engineering", "data engineer ai", "obsidian troubelshoot", "path:resources"] {
@@ -457,5 +488,17 @@ mod tests {
         assert!(ex("notes/a.tmp"));
         assert!(!ex("notes/a.md"));
         assert!(!ex("x.md"));
+    }
+
+    #[test]
+    fn extracted_store_makes_images_searchable() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let vault = repo.join("fixtures/vault");
+        let store = repo.join("fixtures/extracted.json");
+        let (mut engine, _) = load(&vault, &|_| false).unwrap();
+        assert_eq!(apply_extracted(&mut engine, &store).unwrap(), 3);
+        let opts = SearchOptions::default();
+        let r = engine.search("streaming topology", &opts);
+        assert_eq!(r.hits.first().map(|h| h.path.as_str()), Some("Assets/streaming-diagram.png"));
     }
 }

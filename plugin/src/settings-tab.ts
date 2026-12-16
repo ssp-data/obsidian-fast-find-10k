@@ -4,11 +4,16 @@
 // globs rebuild the index after a 1 s pause; keys apply on the next modal open.
 
 import { type App, Notice, Platform, PluginSettingTab, requireApiVersion, Setting, type SettingDefinition, type SettingDefinitionItem } from 'obsidian';
+import { type EngineProbe, isOcrEnabled, setOcrEnabled } from './extract';
 import { validateBinding } from './keys';
+import { downloadLabel, engineLine, INSTALL_HINT, MOBILE_WARNING, progressLine, RERUN_WARNING, workersMax } from './ocr-ui';
 import type FastFindPlugin from './main';
 import type { PartialMode, Weights } from './protocol';
-import { DEFAULT_KEYMAP, DEFAULT_WEIGHTS, fontScaleFactor, type FuzzySetting, type KeyHintsSetting, type Keymap, type SemanticSetting, type SimilarPanelSetting } from './settings';
+import { DEFAULT_KEYMAP, DEFAULT_WEIGHTS, fontScaleFactor, OCR_LANGUAGES, type FuzzySetting, type KeyHintsSetting, type Keymap, type SemanticSetting, type SimilarPanelSetting } from './settings';
+import { ConfirmModal } from './ui/confirm';
 import { helpGroups } from './ui/help';
+
+const ENABLE_NAME = 'Image and PDF text on this device';
 
 const WEIGHT_NAMES: Record<keyof Weights, string> = {
 	title: 'Title',
@@ -21,6 +26,7 @@ const WEIGHT_NAMES: Record<keyof Weights, string> = {
 	path: 'Path segment',
 	body: 'Body',
 	property: 'Property (frontmatter)',
+	extracted: 'Image and PDF text',
 };
 
 const lines = (v: string) =>
@@ -38,9 +44,29 @@ const RANKING_KEYS: ReadonlySet<string> = new Set(['fuzzy', 'fuzzyMinScore', 'pa
 export class FastFindSettingTab extends PluginSettingTab {
 	private readonly plugin: FastFindPlugin;
 
+	private probe: EngineProbe | null = null;
+	private probing = false;
+	private shown = false;
+	private probedMax = 4;
+	/** Live OCR rows (engine, progress): repaint callbacks and the status subscriptions behind them. */
+	private readonly painters = new Map<string, () => void>();
+	private readonly offs = new Map<string, () => void>();
+	private ocrTimer: number | null = null;
+
 	constructor(app: App, plugin: FastFindPlugin) {
 		super(app, plugin);
 		this.plugin = plugin;
+	}
+
+	hide(): void {
+		this.shown = false;
+		if (this.ocrTimer !== null) window.clearTimeout(this.ocrTimer);
+		this.ocrTimer = null;
+		for (const off of this.offs.values()) off();
+		this.offs.clear();
+		this.painters.clear();
+		this.probe = null; // looked up again the next time the tab opens
+		super.hide();
 	}
 
 	display(): void {
@@ -57,6 +83,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 		this.indexing(containerEl);
 		this.ranking(containerEl);
 		this.semantic(containerEl);
+		this.ocr(containerEl);
 		this.behaviour(containerEl);
 		this.keys(containerEl);
 		this.debug(containerEl);
@@ -70,7 +97,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		const labels = new Map(helpGroups(this.s.keymap).flatMap((g) => g.rows.map((r) => [r.action, r.label])));
-		const weights: SettingDefinition[] = (Object.keys(DEFAULT_WEIGHTS) as (keyof Weights)[]).map((k) => ({
+		const weights: SettingDefinition[] = (Object.keys(DEFAULT_WEIGHTS) as (keyof Weights)[]).filter((k) => k !== 'extracted').map((k) => ({
 			name: `${WEIGHT_NAMES[k]} weight`,
 			desc: k === 'body' ? `Default ${DEFAULT_WEIGHTS[k]}. 0 turns the field off.` : `Default ${DEFAULT_WEIGHTS[k]}.`,
 			control: { type: 'slider', key: `weights.${k}`, min: 0, max: 150, step: 5 },
@@ -179,6 +206,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 					},
 				],
 			},
+			{ type: 'group', heading: 'Image and PDF text', items: this.ocrDefinitions() },
 			{
 				type: 'group',
 				heading: 'Behaviour',
@@ -249,6 +277,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 
 	/** Declarative controls read through here: dotted keys reach into weights/keymap, lists are one entry per line. */
 	getControlValue(key: string): unknown {
+		if (key === 'ocrEnabled') return isOcrEnabled(this.app);
 		if (key === 'languagesDe') return this.s.languages.includes('de');
 		if (LIST_KEYS.has(key)) return (this.s[key as ListKey] as string[]).join('\n');
 		if (key.startsWith('weights.')) return this.s.weights[key.slice(8) as keyof Weights];
@@ -257,6 +286,19 @@ export class FastFindSettingTab extends PluginSettingTab {
 	}
 
 	setControlValue(key: string, value: unknown): void {
+		if (key === 'ocrEnabled') return this.setOcrOn(Boolean(value));
+		if (key === 'ocrLanguages') return this.setOcrLanguages(String(value ?? ''));
+		if (key === 'ocrWorkers') {
+			const n = Number(value);
+			this.s.ocrWorkers = Number.isFinite(n) ? Math.min(16, Math.max(1, Math.round(n))) : 2;
+			this.save();
+			return this.restartSoon();
+		}
+		if (key === 'tesseractPath' || key === 'pdfText') {
+			(this.s as unknown as Record<string, unknown>)[key] = key === 'pdfText' ? Boolean(value) : String(value ?? '').trim();
+			this.save();
+			return this.restartSoon();
+		}
 		if (key === 'languagesDe') {
 			this.s.languages = value ? [...this.s.languages.filter((l) => l !== 'de'), 'de'] : this.s.languages.filter((l) => l !== 'de');
 			return this.saveRanking();
@@ -339,6 +381,250 @@ export class FastFindSettingTab extends PluginSettingTab {
 		this.applyFontScale();
 	}
 
+	// ---- image and PDF text (both tabs) ----
+
+	/** Re-renders the tab so definitions that depend on state (slider range) are read again. */
+	private redraw(): void {
+		if (!this.shown) return;
+		if (requireApiVersion('1.13.0')) this.update();
+		else this.legacyDisplay();
+	}
+
+	private get cores(): number {
+		return typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+	}
+
+	private ocrDefinitions(): SettingDefinition[] {
+		const mobile = Platform.isMobile;
+		this.probedMax = workersMax(this.probe, this.cores);
+		return [
+			{
+				name: ENABLE_NAME,
+				desc: mobile
+					? `Reads text from images (OCR) and the text layer of PDFs and indexes it. ${MOBILE_WARNING}`
+					: 'Reads text from images (PNG, JPG, WebP, ...) with OCR and the text layer of PDFs, and indexes it, so a search finds words inside screenshots, scans and PDFs. Off by default. The switch belongs to this device and is not synced.',
+				aliases: ['ocr', 'image', 'pdf', 'tesseract'],
+				control: { type: 'toggle', key: 'ocrEnabled' },
+			},
+			{
+				name: 'OCR engine',
+				desc: engineLine(this.probe, mobile),
+				aliases: ['tesseract', 'wasm', 'download'],
+				searchable: false,
+				render: (setting) => this.renderEngine(setting),
+			},
+			...(mobile
+				? []
+				: [
+						{
+							name: 'Tesseract path',
+							desc: 'Leave empty to look for `tesseract` on the PATH and in the usual install folders.',
+							control: { type: 'text', key: 'tesseractPath', placeholder: '/usr/bin/tesseract' },
+						} as SettingDefinition,
+					]),
+			{
+				name: 'OCR languages',
+				desc: this.languageHelp(),
+				aliases: ['ocr', 'language'],
+				control: {
+					type: 'text',
+					key: 'ocrLanguages',
+					placeholder: 'eng+deu',
+					validate: (v: string) => (OCR_LANGUAGES.test(v.trim()) ? undefined : 'Use Tesseract language codes joined by +, for example eng+deu'),
+				},
+			},
+			{
+				name: 'OCR workers',
+				desc: `Images read in parallel. Up to ${this.probedMax} here (${this.probe?.native ? 'half the CPU cores with native Tesseract' : 'built-in OCR'}). More is faster and hotter.`,
+				control: { type: 'slider', key: 'ocrWorkers', min: 1, max: this.probedMax, step: 1 },
+			},
+			{ name: 'PDF text', desc: "Also index the text layer of PDFs while the switch above is on (no OCR; scanned PDFs without a text layer stay empty).", control: { type: 'toggle', key: 'pdfText' } },
+			{
+				name: `${WEIGHT_NAMES.extracted} weight`,
+				desc: `How much a match inside an image or PDF counts. Default ${DEFAULT_WEIGHTS.extracted}; 0 turns it off.`,
+				control: { type: 'slider', key: 'weights.extracted', min: 0, max: 30, step: 1 },
+			},
+			{ name: 'OCR progress', desc: 'OCR: ...', searchable: false, render: (setting) => this.renderProgress(setting) },
+			{
+				name: 'Re-run OCR',
+				desc: 'Deletes the extracted text and reads every image and PDF again.',
+				action: () => this.confirmRerun(),
+			},
+		];
+	}
+
+	/** The description of an OCR row by name (the legacy tab reuses the declarative copy). */
+	ocrDesc(name: string): string {
+		const d = this.ocrDefinitions().find((x) => 'name' in x && x.name === name);
+		return d && 'desc' in d && typeof d.desc === 'string' ? d.desc : '';
+	}
+
+	private languageHelp(): string {
+		const base = 'Tesseract codes joined by +, for example eng+deu (default eng).';
+		const installed = this.probe?.native?.langs;
+		return installed?.length ? `${base} Installed: ${installed.join(', ')}.` : `${base} The built-in OCR has eng and deu.`;
+	}
+
+	private async refreshProbe(): Promise<void> {
+		const extract = this.plugin.extract;
+		if (!extract || this.probing) return;
+		this.probing = true;
+		this.probe = await extract.probe().catch(() => null).finally(() => (this.probing = false));
+		for (const paint of this.painters.values()) paint();
+		if (workersMax(this.probe, this.cores) !== this.probedMax) this.redraw();
+	}
+
+	/** Enable switch, per device. On mobile the warning must be confirmed first. */
+	private setOcrOn(on: boolean): void {
+		if (!on || !Platform.isMobile) return this.applyOcrOn(on);
+		new ConfirmModal(this.app, 'Turn on image and PDF text on this device?', MOBILE_WARNING, 'Turn on', () => this.applyOcrOn(true), () => this.redraw()).open();
+	}
+
+	private applyOcrOn(on: boolean): void {
+		setOcrEnabled(this.app, on);
+		const extract = this.plugin.extract;
+		if (!extract) return;
+		void extract
+			.restart()
+			.then(() => this.refreshProbe())
+			.then(() => {
+				if (on && this.probe && !this.probe.native && !this.probe.wasmReady) {
+					new Notice(`Fast Find 10K: ${Platform.isMobile ? 'download the built-in OCR in the settings to start.' : INSTALL_HINT + ' Or download the built-in OCR in the settings.'}`, 12000);
+				}
+			});
+	}
+
+	private setOcrLanguages(v: string): void {
+		const value = v.trim();
+		if (!OCR_LANGUAGES.test(value)) return; // invalid: the previous value stays
+		this.s.ocrLanguages = value;
+		this.save();
+		this.restartSoon();
+	}
+
+	/** Text fields and sliders change often; restart the extractors once the typing stops. */
+	private restartSoon(): void {
+		if (this.ocrTimer !== null) window.clearTimeout(this.ocrTimer);
+		this.ocrTimer = window.setTimeout(() => {
+			this.ocrTimer = null;
+			void this.plugin.extract?.restart().then(() => this.refreshProbe());
+		}, 500);
+	}
+
+	private confirmRerun(): void {
+		const extract = this.plugin.extract;
+		if (!extract) return void new Notice('Fast Find 10K: still starting, try again in a moment');
+		new ConfirmModal(this.app, 'Re-run OCR?', RERUN_WARNING, 'Re-run OCR', () => void extract.rerun().then(() => this.refreshProbe())).open();
+	}
+
+	private renderEngine(setting: Setting): void {
+		this.shown = true;
+		const paint = () => {
+			setting.setDesc(engineLine(this.probe, Platform.isMobile));
+			setting.controlEl.empty();
+			const p = this.probe;
+			if (!p || p.native || p.wasmReady || !isOcrEnabled(this.app) || !this.plugin.extract) return;
+			setting.descEl.createDiv({ text: 'The download is the only network access of this plugin (cdn.jsdelivr.net, checked by SHA-256).' });
+			setting.addButton((b) =>
+				b
+					.setButtonText(downloadLabel(this.s.ocrLanguages))
+					.setCta()
+					.onClick(() => {
+						b.setDisabled(true);
+						const extract = this.plugin.extract;
+						void extract
+							?.ensureWasmAssets((done, total) => b.setButtonText(`Downloading ${Math.round((100 * done) / Math.max(1, total))} %`))
+							.then(() => this.refreshProbe())
+							.catch((e: unknown) => {
+								new Notice(`Fast Find 10K: ${e instanceof Error ? e.message : String(e)}`);
+								b.setDisabled(false).setButtonText(downloadLabel(this.s.ocrLanguages));
+							});
+					}),
+			);
+		};
+		this.painters.set('engine', paint);
+		paint();
+		void this.refreshProbe(); // the declarative tab may never call display()
+	}
+
+	private renderProgress(setting: Setting): void {
+		this.shown = true;
+		const paint = () => {
+			const ex = this.plugin.extract;
+			setting.controlEl.empty();
+			if (!ex) {
+				setting.setDesc('OCR: starting...');
+				window.setTimeout(() => this.shown && this.plugin.extract && this.redraw(), 1000); // the service is not up yet
+				return;
+			}
+			if (!this.offs.has('progress')) this.offs.set('progress', ex.onStatus(paint));
+			const st = ex.status;
+			setting.setDesc(progressLine(st));
+			if (st.error) setting.descEl.createDiv({ cls: 'mod-warning', text: st.error });
+			setting.addButton((b) =>
+				b.setButtonText(this.s.ocrPaused ? 'Resume' : 'Pause').onClick(() => {
+					void ex.setUserPaused(!this.s.ocrPaused).then(paint);
+				}),
+			);
+		};
+		this.offs.get('progress')?.();
+		this.offs.delete('progress');
+		this.painters.set('progress', paint);
+		paint();
+	}
+
+	private ocr(el: HTMLElement): void {
+		new Setting(el).setName('Image and PDF text').setHeading();
+		const mobile = Platform.isMobile;
+		const desc = (name: string) => this.ocrDesc(name);
+		new Setting(el)
+			.setName(ENABLE_NAME)
+			.setDesc(desc(ENABLE_NAME))
+			.addToggle((t) => t.setValue(isOcrEnabled(this.app)).onChange((v) => this.setControlValue('ocrEnabled', v)));
+		this.renderEngine(new Setting(el).setName('OCR engine'));
+		if (!mobile) {
+			new Setting(el)
+				.setName('Tesseract path')
+				.setDesc('Leave empty to look for `tesseract` on the PATH and in the usual install folders.')
+				.addText((t) => t.setPlaceholder('/usr/bin/tesseract').setValue(this.s.tesseractPath).onChange((v) => this.setControlValue('tesseractPath', v)));
+		}
+		const langs = new Setting(el).setName('OCR languages').setDesc(this.languageHelp());
+		langs.addText((t) => {
+			t.setPlaceholder('eng+deu').setValue(this.s.ocrLanguages);
+			t.onChange((v) => {
+				const ok = OCR_LANGUAGES.test(v.trim());
+				t.inputEl.toggleClass('ff10k-invalid', !ok);
+				if (ok) this.setControlValue('ocrLanguages', v);
+			});
+		});
+		new Setting(el)
+			.setName('OCR workers')
+			.setDesc(desc('OCR workers'))
+			.addSlider((sl) => sl.setLimits(1, this.probedMax, 1).setValue(Math.min(this.s.ocrWorkers, this.probedMax)).setDynamicTooltip().onChange((v) => this.setControlValue('ocrWorkers', v)));
+		new Setting(el)
+			.setName('PDF text')
+			.setDesc(desc('PDF text'))
+			.addToggle((t) => t.setValue(this.s.pdfText).onChange((v) => this.setControlValue('pdfText', v)));
+		new Setting(el)
+			.setName(`${WEIGHT_NAMES.extracted} weight`)
+			.setDesc(desc(`${WEIGHT_NAMES.extracted} weight`))
+			.addSlider((sl) =>
+				sl
+					.setLimits(0, 30, 1)
+					.setValue(this.s.weights.extracted)
+					.setDynamicTooltip()
+					.onChange((v) => {
+						this.s.weights.extracted = v;
+						this.saveRanking();
+					}),
+			);
+		this.renderProgress(new Setting(el).setName('OCR progress'));
+		new Setting(el)
+			.setName('Re-run OCR')
+			.setDesc(desc('Re-run OCR'))
+			.addButton((b) => b.setButtonText('Re-run OCR').setWarning().onClick(() => this.confirmRerun()));
+	}
+
 	private async clearFrecency(): Promise<void> {
 		const frecency = this.plugin.frecency;
 		if (!frecency) return void new Notice('Fast Find 10K: still starting, try again in a moment');
@@ -391,7 +677,7 @@ export class FastFindSettingTab extends PluginSettingTab {
 
 	private ranking(el: HTMLElement): void {
 		new Setting(el).setName('Ranking').setHeading();
-		for (const k of Object.keys(DEFAULT_WEIGHTS) as (keyof Weights)[]) {
+		for (const k of (Object.keys(DEFAULT_WEIGHTS) as (keyof Weights)[]).filter((w) => w !== 'extracted')) {
 			new Setting(el)
 				.setName(`${WEIGHT_NAMES[k]} weight`)
 				.setDesc(k === 'body' ? `Default ${DEFAULT_WEIGHTS[k]}. 0 turns the field off.` : `Default ${DEFAULT_WEIGHTS[k]}.`)

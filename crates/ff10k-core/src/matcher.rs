@@ -66,7 +66,7 @@ fn default_fuzzy_min_quality() -> f32 {
 /// below a prefix hit.
 const QUALITY_FACTOR: f32 = 0.9;
 
-const FIELDS: [Field; 10] = [
+const FIELDS: [Field; 11] = [
     Field::Title,
     Field::Alias,
     Field::H1,
@@ -77,6 +77,7 @@ const FIELDS: [Field; 10] = [
     Field::Path,
     Field::Body,
     Field::Property,
+    Field::Extracted,
 ];
 
 /// Fields that have normalized strings: fuzzy targets and the ones that carry `char_ranges`.
@@ -485,10 +486,12 @@ pub fn body_docs(index: &Index, term: &Term, multi_term: bool) -> DocSet {
     let mut set = DocSet::default();
     for p in &term.parts {
         let mut add = |list: &crate::index::PostingList| list.iter().for_each(|x| set.insert(x.doc));
-        if multi_term || p.chars().count() >= 4 {
-            index.prefix(Field::Body, p).into_iter().for_each(|(_, l)| add(l));
-        } else {
-            add(index.exact(Field::Body, p));
+        for f in [Field::Body, Field::Extracted] {
+            if multi_term || p.chars().count() >= 4 {
+                index.prefix(f, p).into_iter().for_each(|(_, l)| add(l));
+            } else {
+                add(index.exact(f, p));
+            }
         }
     }
     set
@@ -529,8 +532,8 @@ pub fn match_term_scoped(
     let mut out = Vec::new();
     for field in FIELDS {
         let only = match (field, scope) {
-            (Field::Body, Scope::NoBody) => continue,
-            (Field::Body, Scope::BodyOnly(s)) => Some(s),
+            (Field::Body | Field::Extracted, Scope::NoBody) => continue,
+            (Field::Body | Field::Extracted, Scope::BodyOnly(s)) => Some(s),
             (_, Scope::BodyOnly(_)) => continue,
             _ => None,
         };

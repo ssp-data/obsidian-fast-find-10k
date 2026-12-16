@@ -8,7 +8,7 @@ const obsidianStub = {
 	name: 'obsidian-stub',
 	setup(build) {
 		build.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'stub' }));
-		build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export class TFile {}', loader: 'js' }));
+		build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const TFile = (globalThis.__TFile ??= class TFile {});', loader: 'js' }));
 	},
 };
 
@@ -175,4 +175,35 @@ test('a late startup read does not overwrite a fresher modify flush', async () =
 	assert.equal(last(h.upserts).text, 'fresh');
 	assert.equal(last(h.puts).text, 'fresh');
 	assert.equal(last(h.puts).mtime, 2);
+});
+
+test('image and PDF events reach the extract sink, coalesced; renames at once', async () => {
+	globalThis.window = globalThis;
+	const handlers = {};
+	const app = { metadataCache: { isUserIgnored: () => false }, vault: { on: (name, cb) => ((handlers[name] = cb), { name }) } };
+	const ix = new Indexer(app, {}, {}, { ignoredGlobs: [] });
+	const calls = [];
+	ix.setExtractSink((kind, path, oldPath) => calls.push([kind, path, oldPath]));
+	ix.handleEvents();
+	const f = (path) => Object.assign(new globalThis.__TFile(), { path, extension: path.split('.').pop() });
+	handlers.create(f('Docs/a.png'));
+	handlers.modify(f('Docs/a.png'));
+	handlers.create(f('Docs/b.PDF'));
+	handlers.create(f('Docs/c.txt'));
+	assert.deepEqual(calls, [], 'coalesced');
+	await new Promise((r) => setTimeout(r, 600));
+	assert.deepEqual(calls.sort(), [['upsert', 'Docs/a.png', undefined], ['upsert', 'Docs/b.PDF', undefined]]);
+	calls.length = 0;
+	handlers.rename(f('Docs/d.png'), 'Docs/a.png');
+	assert.deepEqual(calls, [['upsert', 'Docs/d.png', 'Docs/a.png']]);
+	calls.length = 0;
+	handlers.rename(f('Docs/d.txt'), 'Docs/d.png'); // no longer an image
+	assert.deepEqual(calls, [['delete', 'Docs/d.png', undefined]]);
+	calls.length = 0;
+	handlers.delete(f('Docs/b.PDF'));
+	await new Promise((r) => setTimeout(r, 600));
+	assert.deepEqual(calls, [['delete', 'Docs/b.PDF', undefined]]);
+	assert.equal(ix.isExcludedFile('Docs/a.png'), false);
+	assert.equal(ix.isExcludedFile('.trash/a.png'), true);
+	ix.dispose();
 });

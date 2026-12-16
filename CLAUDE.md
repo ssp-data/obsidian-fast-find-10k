@@ -34,6 +34,10 @@ the indexer, worker, cache or bridge change).
   imperative fallback), `smart-connections-bridge.ts`, `debug.ts`; `ui/`: `modal.ts` (Telescope
   modal, keymap scope), `results.ts`, `preview.ts`, `similar.ts`, `help.ts`, `contrast.ts`,
   `fold.ts` (engine-style fold + offset map for title and preview highlights).
+- `plugin/src/extract/` (image and PDF text): `index.ts` (`ExtractService`: store push after the note
+  index is `done`, vault diff, vault events, per-device flag), `queue.ts`, `store.ts`, `native.ts`,
+  `wasm.ts` + `assets.ts` + `download.ts`, `pdf.ts` + `pdf-text.ts`, `tsv.ts` (noise filter),
+  `files.ts`. `scripts/measure-ocr.mjs` times native OCR outside Obsidian.
 - `fixtures/vault` + `tests/golden/core.toml`: golden queries (`expect_top`, `expect_in_top`,
   `expect_tier`, `must_not_top3`, `must_not_appear`, `expect_similar_count`).
 - `manifest.json`, `versions.json` live in the repo root (Obsidian review requirement).
@@ -83,6 +87,36 @@ the indexer, worker, cache or bridge change).
   note-to-note: two thresholds (`minSimilarity` 0.70 panel, `semanticMinSimilarity` 0.60 tier).
 - Semantic tier default `always`; the bridge re-reads Smart Connections vectors on modal open
   (fingerprint, ≤ 1/30 s); the plugin never computes embeddings.
+
+## Image and PDF text (unreleased; spec `docs/superpowers/specs/2026-12-14-image-pdf-text-design.md`)
+
+- File kinds `Image` (png jpg jpeg webp gif bmp tif tiff) and `Pdf`; `type:image|pdf` (also
+  `images`, `pdfs`). Field `Extracted`, weight 8 (body 10), content tier. The file name is a
+  `Path`, never a `Title`. Within a tier image/PDF rows sort after every note row (`rank.rs`),
+  are skipped by the short-note multiplier and stay out of similar notes and `N similar`.
+  `SearchOptions.extracted` is the Ctrl+I session toggle (`+images` pill; shown only when text exists).
+- Store: `<plugin dir>/extracted-text.json` (version 1, `path → {mtime,size,engine,langs,status
+  ok|empty|failed,text,extractedAt}`), written tmp + rename, flush merges with disk, every 50 files /
+  30 s / unload. Outside IndexedDB on purpose: schema bumps and "Rebuild index" never touch it, and a
+  file sync that copies the plugin folder carries it to a phone (Obsidian Sync may not). `ff10k ... --extracted <store>` reads the same file (query, bench, golden).
+- Text reaches the engine only after the note index is `done` (`upsertExtracted` batches of 500),
+  again after every rebuild; never delay "searchable" for it. Stored text is pushed even when the OCR
+  flag is off; the flag only controls extraction.
+- Enable flag is per device: `app.saveLocalStorage('fast-find-ocr')` (fallback `localStorage`), never in
+  `data.json`; mobile shows a warning. The flag gates both kinds (row "Image and PDF text on this
+  device"): PDF text runs only when the flag and `pdfText` (default on, a sub-option) are on.
+- Store entries are removed only on a vault delete event this device sees, or by "Re-run OCR";
+  files missing at startup leave the engine only. `store.refresh()` marks the store dirty when the
+  disk copy lacks entries held in memory, so the next flush writes them back.
+- Extractors: native tesseract (`tesseract <abs> stdout -l <langs> tsv`, `OMP_THREAD_LIMIT=1`,
+  `child_process` behind `Platform.isDesktopApp`, low priority), tesseract.js (own Web Workers, one-time
+  verified download into `<plugin dir>/ocr`, 8.3 MB eng+deu; the only network use), pdf.js text layer.
+  Filter: confidence >= 70 and >= 3 letters, or a number of >= 2 digits. Images < 2 KB are `empty`.
+  The queue pauses while the modal is open; 120 s timeout stores `failed`.
+- Review lint applies here too: no `el.style`, `window.setTimeout`, lazy `require('child_process')`.
+- Measured 2026-12-15 (`docs/performance.md`): native 900 images in 255 / 144 / 81 s with 1 / 2 / 4
+  workers; store 552 KB per 920 entries; no start or query cost. Downscale to 2,500 px was tested and
+  rejected (kept-word overlap 0.81 against the 0.98 rule): images are read at full size.
 
 ## Plugin behaviour worth knowing
 
@@ -135,6 +169,10 @@ the indexer, worker, cache or bridge change).
   the preview from the platform setting for resume too.
 - `fuzzyMinScore` 0.58 (0.5–0.9, slider under "Fuzzy typo tolerance"): `fuzzy.minQuality` in the
   engine config; the `fuzzy` pill shows which rows it governs (2026-11-04).
+- `ocrWorkers` 2 (1-16, clamped by engine and cores), `ocrLanguages` `eng` (`eng+deu`),
+  `tesseractPath` '' (look it up), `ocrPaused` false, `pdfText` true, `weights.extracted` 8, per-device
+  `fast-find-ocr` off (local storage). Keys: `toggleImages` Ctrl+I (swallowed while the modal is open).
+  Settings section "Image and PDF text" in both `getSettingDefinitions()` and the legacy tab.
 
 ## Verify before claiming done
 
@@ -178,6 +216,9 @@ setting; 0.2.4 theme-colour contrast pass). Last released: 0.2.4.
 - `first two words` recall trails Omnisearch at @1 (tie-break among equals); accepted, see
   `docs/recall.md`.
 - Canvas/Excalidraw are previewed as text, not rendered.
+- Scanned PDFs (no text layer) are stored `empty`. Plan: render pages with pdf.js to an in-memory canvas,
+  OCR the PNG through the same extractor and filter (native: `tesseract stdin`), with a page limit; test
+  first that rendering inside Obsidian does not block the window. Spec 2026-12-14 §12.
 - Worker memory ~164 MB on the 9k-note vault (budget 150), `docs/performance.md`.
 - Reddit/GitHub asks still open: none known. Unreleased after 0.2.4: the review-lint fix
   (`9b7f659`). Several sessions may run at once: check `git status` and `git log` before editing.

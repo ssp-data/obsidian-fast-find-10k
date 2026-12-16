@@ -149,11 +149,19 @@ pub struct SearchOptions {
     pub limit: usize,
     pub now_secs: f64,
     pub debug: bool,
+    /// Whether text extracted from images and PDFs is searched (the session toggle). Off drops
+    /// those docs before tiering.
+    #[serde(default = "default_true")]
+    pub extracted: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SearchOptions {
     fn default() -> Self {
-        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false }
+        SearchOptions { mode: Mode::All, limit: 50, now_secs: 0.0, debug: false, extracted: true }
     }
 }
 
@@ -359,6 +367,11 @@ fn class(f: Field) -> u8 {
         Field::H1 | Field::H2 | Field::H3 => 2,
         _ => 3,
     }
+}
+
+/// Fields holding running text, with token positions into the body lines.
+fn is_text(f: Field) -> bool {
+    matches!(f, Field::Body | Field::Extracted)
 }
 
 fn is_heading(f: Field) -> bool {
@@ -683,7 +696,7 @@ fn proximity(units: &[Unit], slots: &Slots) -> f32 {
         .map(|&(u, s)| {
             unit_hits(u, s)
                 .iter()
-                .find(|h| h.field == Field::Body && !h.positions.is_empty())
+                .find(|h| is_text(h.field) && !h.positions.is_empty())
                 .map(|h| h.positions.as_slice())
         })
         .collect();
@@ -820,7 +833,7 @@ fn score<'a>(
     if downranked(index.path_norm(id).unwrap_or(""), folders) {
         penalty *= cfg.downrank_factor;
     }
-    if doc.word_count < SHORT_NOTE_WORDS && !exact_title {
+    if doc.word_count < SHORT_NOTE_WORDS && !exact_title && !FileKind::of_path(&doc.path).is_extracted() {
         penalty *= SHORT_NOTE_FACTOR;
     }
     let frecency = extras.frecency(&doc.path, now_secs) * FRECENCY_WEIGHT;
@@ -843,6 +856,8 @@ fn score<'a>(
 fn cmp_scored(a: &Scored, b: &Scored) -> Ordering {
     a.tier
         .cmp(&b.tier)
+        // within a tier, image and PDF rows come after every note-kind row
+        .then(FileKind::of_path(&a.doc.path).is_extracted().cmp(&FileKind::of_path(&b.doc.path).is_extracted()))
         .then(a.fuzzy.cmp(&b.fuzzy))
         .then(b.score.total_cmp(&a.score))
         .then(a.ghost.is_some().cmp(&b.ghost.is_some()))
@@ -884,6 +899,9 @@ fn rank_query(index: &Index, query: &Query, cfg: &Config, opts: &SearchOptions, 
     }
     let mut cands = candidates(index, &units);
     apply_filters(index, query, &mut cands);
+    if !opts.extracted {
+        cands.retain(|d, _| index.get(*d).is_some_and(|doc| !FileKind::of_path(&doc.path).is_extracted()));
+    }
 
     let folders: Vec<String> = cfg
         .downranked_folders
@@ -1078,7 +1096,7 @@ fn word_matches(tok: &str, words: &[(String, bool)]) -> bool {
 /// whole body.
 fn body_context(index: &Index, s: &Scored, units: &[Unit]) -> Option<(Excerpt, u32)> {
     let (ui, pos) = units.iter().zip(&s.slots).enumerate().find_map(|(i, (u, &sl))| {
-        let h = unit_hits(u, sl).iter().find(|h| h.field == Field::Body)?;
+        let h = unit_hits(u, sl).iter().find(|h| is_text(h.field))?;
         Some((i, *h.positions.first()?))
     })?;
     let w = index.body_window(s.id, pos, EXCERPT_RADIUS + 4)?;

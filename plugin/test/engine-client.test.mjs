@@ -74,3 +74,18 @@ test('search after dispose rejects with disposed', async () => {
 	c.dispose();
 	await assert.rejects(within(c.search('x', 'all', 5, false), 100), (e) => e === 'disposed');
 });
+
+test('upsertExtracted adds image rows; search(..., extracted = false) leaves them out', async () => {
+	const c = new EngineClient(await buildWorker());
+	try {
+		await within(c.init(config), 2000);
+		c.upsert([{ path: 'Streaming.md', mtime: 1, text: '# Streaming' }]);
+		c.upsertExtracted([{ path: 'Assets/streaming-diagram.png', mtime: 1, text: 'Kafka Connect source sink topology' }]);
+		const on = await within(c.search('streaming topology', 'all', 10, false), 2000);
+		assert.equal(on.hits[0].path, 'Assets/streaming-diagram.png');
+		const off = await within(c.search('streaming topology', 'all', 10, false, false), 2000);
+		assert.equal(off.hits.some((h) => h.path.endsWith('.png')), false);
+	} finally {
+		c.dispose();
+	}
+});

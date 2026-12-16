@@ -18,6 +18,9 @@ const TOP_N: usize = 5;
 
 #[derive(Deserialize)]
 struct GoldenFile {
+    /// Extracted-text store (see `extracted::load_extracted_store`), resolved against the golden
+    /// file's directory and its ancestors (so `fixtures/extracted.json` works from the repo root).
+    extracted: Option<String>,
     #[serde(default, rename = "case")]
     cases: Vec<Case>,
 }
@@ -48,6 +51,9 @@ struct Case {
     /// Names that must not be anywhere in the returned page.
     #[serde(default)]
     must_not_appear: Vec<String>,
+    /// Pairs `[a, b]`: both are in the page and `a` ranks above `b`.
+    #[serde(default)]
+    expect_before: Vec<Vec<String>>,
     #[serde(default)]
     expect_similar_count: HashMap<String, u32>,
 }
@@ -180,9 +186,35 @@ pub fn run_golden(vault_dir: &Path, golden: &Path) -> Vec<Failure> {
 
 /// Like [`run_golden`], loading the vault through [`load_vault_with`] with `exclude`.
 pub fn run_golden_with(vault_dir: &Path, golden: &Path, exclude: &dyn Fn(&str) -> bool) -> Vec<Failure> {
-    let engine = load_vault_with(vault_dir, exclude).map(|(e, _)| e).unwrap_or_else(|e| panic!("cannot load vault {}: {e}", vault_dir.display()));
+    run_golden_extra(vault_dir, golden, exclude, None)
+}
+
+/// Like [`run_golden_with`], also loading the extracted-text store at `extracted` (the CLI's
+/// `--extracted`) on top of the one the golden file names.
+pub fn run_golden_extra(vault_dir: &Path, golden: &Path, exclude: &dyn Fn(&str) -> bool, extracted: Option<&Path>) -> Vec<Failure> {
+    let mut engine = load_vault_with(vault_dir, exclude).map(|(e, _)| e).unwrap_or_else(|e| panic!("cannot load vault {}: {e}", vault_dir.display()));
     let text = std::fs::read_to_string(golden).unwrap_or_else(|e| panic!("cannot read {}: {e}", golden.display()));
     let file: GoldenFile = toml::from_str(&text).unwrap_or_else(|e| panic!("cannot parse {}: {e}", golden.display()));
+    if let Some(rel) = &file.extracted {
+        let path = golden
+            .ancestors()
+            .skip(1)
+            .map(|d| d.join(rel))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("extracted store {rel} not found above {}", golden.display()));
+        let json = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let entries = crate::extracted::load_extracted_store(&json).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
+        for (p, mtime, text) in entries {
+            engine.upsert_extracted(&p, mtime, &text);
+        }
+    }
+    if let Some(path) = extracted {
+        let json = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+        let entries = crate::extracted::load_extracted_store(&json).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()));
+        for (p, mtime, text) in entries {
+            engine.upsert_extracted(&p, mtime, &text);
+        }
+    }
     file.cases.iter().flat_map(|c| run_case(&engine, c)).collect()
 }
 
@@ -233,6 +265,17 @@ fn run_case(engine: &Engine, case: &Case) -> Vec<Failure> {
     for name in &case.must_not_appear {
         if hits.iter().any(|h| matches(h, name)) {
             out.push(fail(format!("{name:?} not in the page")));
+        }
+    }
+    for pair in &case.expect_before {
+        let [a, b] = pair.as_slice() else {
+            out.push(fail(format!("expect_before needs exactly two names, got {pair:?}")));
+            continue;
+        };
+        let (ia, ib) = (hits.iter().position(|h| matches(h, a)), hits.iter().position(|h| matches(h, b)));
+        match (ia, ib) {
+            (Some(x), Some(y)) if x < y => {}
+            _ => out.push(fail(format!("{a:?} before {b:?} (positions {ia:?} / {ib:?})"))),
         }
     }
     let mut similar: Vec<(&String, &u32)> = case.expect_similar_count.iter().collect();

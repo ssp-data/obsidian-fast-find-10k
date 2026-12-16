@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::doc::Field;
 use crate::index::{DocId, Index};
 use crate::normalize::{normalize, strip_symbols};
+use crate::query::FileKind;
 use crate::tokenize::tokenize;
 
 const STOPWORDS: [&str; 10] = ["a", "an", "the", "in", "of", "with", "for", "and", "or", "to"];
@@ -183,14 +184,15 @@ fn candidates(index: &Index, id: DocId, keys: &TitleKeys) -> Vec<(DocId, u32)> {
 /// allocated per candidate.
 fn scan(index: &Index, id: DocId, mut emit: impl FnMut(DocId, SimilarReason, f32)) {
     let (Some(doc), Some(keys)) = (index.get(id), index.title_keys(id)) else { return };
-    if keys.tokens.is_empty() {
+    // images and PDFs have no title tokens and are never similar notes
+    if keys.tokens.is_empty() || FileKind::of_path(&doc.path).is_extracted() {
         return;
     }
     let cands = candidates(index, id, keys);
     let na = keys.tokens.len();
     for (cid, _) in cands {
         let (Some(other), Some(ok)) = (index.get(cid), index.title_keys(cid)) else { continue };
-        if other.path == doc.path {
+        if other.path == doc.path || FileKind::of_path(&other.path).is_extracted() {
             continue;
         }
         if ok.canon == keys.canon && other.title != doc.title {

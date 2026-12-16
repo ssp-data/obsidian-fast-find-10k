@@ -15,6 +15,8 @@ pub enum Field {
     Body,
     /// Frontmatter properties other than aliases/tags/title/cssclasses/created: key and values.
     Property,
+    /// Text recognised in an image or PDF (OCR / PDF text layer). Content tier, below body.
+    Extracted,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,10 +33,16 @@ pub struct Weights {
     pub body: f32,
     #[serde(default = "default_property_weight")]
     pub property: f32,
+    #[serde(default = "default_extracted_weight")]
+    pub extracted: f32,
 }
 
 fn default_property_weight() -> f32 {
     25.0
+}
+
+fn default_extracted_weight() -> f32 {
+    8.0
 }
 
 impl Default for Weights {
@@ -52,6 +60,7 @@ impl Default for Weights {
             path: 15.0,
             body: 10.0,
             property: 25.0,
+            extracted: 8.0,
         }
     }
 }
@@ -69,6 +78,7 @@ impl Weights {
             Field::Path => self.path,
             Field::Body => self.body,
             Field::Property => self.property,
+            Field::Extracted => self.extracted,
         }
     }
 }
@@ -140,5 +150,16 @@ mod tests {
         assert_eq!(w.get(Field::Path), 15.0);
         assert_eq!(w.get(Field::Body), 10.0);
         assert_eq!(w.get(Field::Property), 25.0);
+    }
+
+    #[test]
+    fn extracted_weight_default() {
+        assert_eq!(Weights::default().extracted, 8.0);
+    }
+
+    #[test]
+    fn old_weights_json_parses() {
+        let w: Weights = serde_json::from_str(r#"{"title":100,"alias":90,"h1":105,"h2":65,"h3":55,"tag":30,"link":20,"path":15,"body":10}"#).unwrap();
+        assert_eq!(w.extracted, 8.0);
     }
 }

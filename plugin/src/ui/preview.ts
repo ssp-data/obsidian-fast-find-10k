@@ -2,6 +2,7 @@
 // tags tinted, query terms marked), scrolled to the match. Not Obsidian's markdown renderer.
 
 import type { EngineClient } from '../engine-client';
+import { extractKind } from '../extract/files';
 import type { Hit } from '../protocol';
 import { fold, foldTerm, unfoldRange } from './fold';
 
@@ -262,18 +263,59 @@ export function visibleLines(matchLines: readonly number[], total: number, conte
 	return show;
 }
 
+/** Timer functions (window's in the plugin, fakes in tests). */
+export interface Timers {
+	set(fn: () => void, ms: number): number;
+	clear(id: number): void;
+}
+
+/** One pending job that runs `delayMs` after the last `schedule`: a newer schedule or `cancel`
+ * drops the older job. Images and diagrams wait for the selection to settle this way, so moving
+ * through results never starts a full image decode per row. */
+export function createSettle(delayMs: number, timers?: Timers): { schedule(fn: () => void): void; cancel(): void } {
+	const t: Timers = timers ?? { set: (fn, ms) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id) };
+	let id = 0;
+	return {
+		schedule(fn) {
+			if (id) t.clear(id);
+			id = t.set(() => {
+				id = 0;
+				fn();
+			}, delayMs);
+		},
+		cancel() {
+			if (id) t.clear(id);
+			id = 0;
+		},
+	};
+}
+
 /** The drawing export an Excalidraw file may have next to it (`name.excalidraw.png` / `.svg`), to show above its text. */
 export function excalidrawExports(path: string): string[] {
 	const m = /^(.*\.excalidraw)(\.md)?$/i.exec(path);
 	return m ? [`${m[1]}.png`, `${m[1]}.svg`] : [];
 }
 
+/** Notes that link or embed `path`, from Obsidian's `metadataCache.resolvedLinks`
+ * (note → target → count), sorted; the file itself is never listed. */
+export function embeddedIn(resolvedLinks: Record<string, Record<string, number>>, path: string): string[] {
+	const out: string[] = [];
+	for (const [note, targets] of Object.entries(resolvedLinks)) {
+		if (note !== path && targets && (targets[path] ?? 0) > 0) out.push(note);
+	}
+	return out.sort((a, b) => a.localeCompare(b));
+}
+
+/** The notes that embed an image or PDF (`embeddedIn` over the live metadata cache). */
+export type EmbedsFn = (path: string) => string[];
+
 export class Preview {
 	private readonly el: HTMLElement;
 	private readonly texts = new Map<string, string | null>();
 	private readonly resolveImage: ImageResolver | null;
 	private readonly renderMarkdown: MarkdownRenderFn | null;
-	private richTimer = 0;
+	/** Images and diagrams of the shown note load once the selection settles (RICH_DELAY_MS). */
+	private readonly settle = createSettle(RICH_DELAY_MS);
 	private token = 0;
 	/** "Matches only": the lines around each match instead of the whole note (session state). */
 	matchesOnly = false;
@@ -283,6 +325,9 @@ export class Preview {
 	private current = -1;
 	private headEl: HTMLElement | null = null;
 	private last: { text: string | null; hit: Hit; terms: string[] } | null = null;
+	/** Image / PDF previews list the notes that embed the file; a click opens one. */
+	embeds: EmbedsFn | null = null;
+	onOpenNote: ((path: string) => void) | null = null;
 
 	constructor(el: HTMLElement, resolveImage: ImageResolver | null = null, renderMarkdown: MarkdownRenderFn | null = null) {
 		this.el = el;
@@ -310,7 +355,7 @@ export class Preview {
 
 	clear(): void {
 		this.token++;
-		window.clearTimeout(this.richTimer);
+		this.settle.cancel();
 		this.el.empty();
 		this.marks = [];
 		this.current = -1;
@@ -363,14 +408,18 @@ export class Preview {
 		this.current = -1;
 		this.headEl = null;
 		this.last = { text, hit, terms };
+		// image or PDF: the picture (images), its recognised text as plain lines, "Embedded in:"
+		const extracted = hit.isGhost ? null : extractKind(hit.path);
+		if (extracted && text === null) text = '';
 		if (text === null) {
 			this.el.createDiv({ cls: 'ff10k-preview-empty', text: hit.isGhost ? 'not created yet' : 'no preview' });
 			return;
 		}
 		const all = text.split('\n');
-		const lines = classifyLines(all.slice(0, MAX_LINES));
+		// recognised text is not markdown: no headings, fences, links or tags
+		const lines: Line[] = extracted ? all.slice(0, MAX_LINES).map((t) => ({ kind: 'text', text: t })) : classifyLines(all.slice(0, MAX_LINES));
 		const budget: Budget = { marks: MAX_MARKS, styles: MAX_STYLES };
-		const segs = lines.map((l) => segmentLine(l.text, terms, budget, l.kind === 'code'));
+		const segs = lines.map((l) => segmentLine(l.text, terms, budget, extracted !== null || l.kind === 'code'));
 		const hitLine = hit.heading?.line ?? hit.line ?? null;
 		const markLine = segs.findIndex((ss) => ss.some((x) => x.mark));
 		const anchor = hitLine !== null && hitLine < lines.length ? hitLine : markLine;
@@ -391,16 +440,28 @@ export class Preview {
 		});
 		const show = this.matchesOnly && matchLines.length > 0 ? visibleLines(matchLines, lines.length) : null;
 		let gap = false;
+		// the image itself, scaled to the preview (read through the resource URL; the file is never touched)
+		// images get their src once the selection settles (`images`); a placeholder holds the room
+		const images: { img: HTMLImageElement; src: string }[] = [];
+		const own = extracted === 'image' && this.resolveImage ? this.resolveImage(hit.path, hit.path) : null;
+		if (own) {
+			const box = frag.createDiv({ cls: 'ff10k-line ff10k-preview-file is-pending' });
+			const img = box.createEl('img', { cls: 'ff10k-preview-img', attr: { alt: hit.title, decoding: 'async' } });
+			img.addEventListener('load', () => box.removeClass('is-pending'));
+			img.addEventListener('error', () => box.remove());
+			images.push({ img, src: own });
+		}
 		// an Excalidraw drawing's export, when the plugin wrote one next to the file
 		for (const exp of this.resolveImage ? excalidrawExports(hit.path) : []) {
 			const src = this.resolveImage!(exp, hit.path);
 			if (!src) continue;
-			const img = frag.createDiv({ cls: 'ff10k-line' }).createEl('img', { cls: 'ff10k-preview-img', attr: { src, loading: 'lazy', alt: exp } });
+			const img = frag.createDiv({ cls: 'ff10k-line' }).createEl('img', { cls: 'ff10k-preview-img', attr: { loading: 'lazy', decoding: 'async', alt: exp } });
 			img.addEventListener('error', () => img.parentElement?.remove());
+			images.push({ img, src });
 			break;
 		}
 		// fenced diagrams (mermaid): one block each, rendered after RICH_DELAY_MS; code text until then
-		const rich = this.renderMarkdown ? richBlocks(all.slice(0, lines.length)) : [];
+		const rich = this.renderMarkdown && !extracted ? richBlocks(all.slice(0, lines.length)) : [];
 		const pending: { el: HTMLElement; markdown: string }[] = [];
 		let skipTo = -1;
 		for (let i = 0; i < lines.length; i++) {
@@ -427,11 +488,12 @@ export class Preview {
 			// matches only: a line-number gutter says where in the note each excerpt sits
 			if (show) div.createSpan({ cls: 'ff10k-ln', text: String(i + 1) });
 			if (line.text === '') div.appendText('\u200b'); // keep empty lines one line tall
-			const image = line.kind === 'text' && this.resolveImage ? imageEmbed(line.text) : null;
+			const image = line.kind === 'text' && !extracted && this.resolveImage ? imageEmbed(line.text) : null;
 			const src = image ? this.resolveImage!(image, hit.path) : null;
 			if (src) {
 				// one lazy <img> per embed line; a file that fails to load falls back to the text
-				const img = div.createEl('img', { cls: 'ff10k-preview-img', attr: { src, loading: 'lazy', alt: image ?? '' } });
+				const img = div.createEl('img', { cls: 'ff10k-preview-img', attr: { loading: 'lazy', decoding: 'async', alt: image ?? '' } });
+				images.push({ img, src });
 				img.addEventListener('error', () => {
 					img.remove();
 					div.setText(line.text);
@@ -450,24 +512,42 @@ export class Preview {
 			if (i === anchor && anchor !== markLine) target = div;
 		}
 		if (all.length > MAX_LINES) frag.createDiv({ cls: 'ff10k-line ff10k-truncated', text: '… truncated' });
+		if (extracted) this.renderEmbeds(frag, hit.path);
 		this.el.appendChild(frag);
 		this.marks = Array.from(this.el.querySelectorAll('mark'));
 		this.current = target ? this.marks.indexOf(target) : -1;
 		this.marks[this.current]?.addClass('is-current');
 		this.renderHead();
 		this.el.scrollTop = 0;
-		target?.scrollIntoView({ block: 'start' });
-		window.clearTimeout(this.richTimer);
-		if (pending.length && this.renderMarkdown) {
+		// an image's text sits under the picture: scroll only as far as the match needs
+		target?.scrollIntoView({ block: own ? 'nearest' : 'start' });
+		// a newer render (selection moved, or clear) drops this job before it runs
+		this.settle.cancel();
+		const render = this.renderMarkdown;
+		if (images.length || (pending.length && render)) {
 			const token = this.token;
-			const render = this.renderMarkdown;
-			this.richTimer = window.setTimeout(() => {
+			this.settle.schedule(() => {
 				if (token !== this.token) return;
+				for (const { img, src } of images) img.setAttr('src', src);
+				if (!render) return;
 				for (const p of pending) {
 					p.el.empty();
 					void render(p.markdown, p.el).catch(() => p.el.setText(p.markdown));
 				}
-			}, RICH_DELAY_MS);
+			});
+		}
+	}
+
+	/** "Embedded in:" with each note that embeds `path` as a clickable row ("not embedded in any
+	 * note" when none does). */
+	private renderEmbeds(parent: DocumentFragment, path: string): void {
+		if (!this.embeds) return;
+		const notes = this.embeds(path);
+		const box = parent.createDiv({ cls: 'ff10k-embeds' });
+		box.createDiv({ cls: 'ff10k-embeds-label', text: notes.length ? 'Embedded in:' : 'Not embedded in any note' });
+		for (const note of notes) {
+			const row = box.createDiv({ cls: 'ff10k-embeds-row', text: note.replace(/\.md$/i, ''), attr: { title: note } });
+			row.addEventListener('click', () => this.onOpenNote?.(note));
 		}
 	}
 }
