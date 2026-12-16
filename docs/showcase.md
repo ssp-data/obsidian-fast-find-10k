@@ -35,9 +35,9 @@ A drawing contributes its text elements; `type:drawing` keeps only drawings. Ask
 
 ## Text inside images and PDFs
 
-An image row carries an `image` marker (`pdf` for PDFs); the preview shows the picture, the text found in it with the matches marked, and the notes that embed it. Opt-in, see "Image and PDF text" in the README.
+An image row carries a `text` badge and an `image` marker (`pdf` for PDFs) and sorts below notes of the same tier. The preview shows the picture, the scrolling recognised text with the matches highlighted, and a pinned **Embedded in** panel underneath listing every note that embeds the file so long OCR text never hides it. Opt-in, see [Image and PDF text](../README.md#image-and-pdf-text) in the README.
 
-![An image found by a word inside it: the picture, the recognised text with the match highlighted, and "Embedded in"](images/ocr-image-preview.webp)
+![double bubble on the test vault: notes rank first, then image rows found by OCR text; the preview shows the diagram, highlighted scrolling OCR text, and the pinned "Embedded in" panel above Similar Notes](images/ocr-image-preview.webp)
 
 ## Ribbon icon
 

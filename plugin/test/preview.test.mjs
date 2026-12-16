@@ -19,7 +19,7 @@ async function load(entry) {
 	return import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
 }
 
-const { classifyLines, segmentLine, queryTerms, imageEmbed, richBlocks, excalidrawExports, visibleLines, embeddedIn, createSettle, MAX_LINE_CHARS, MAX_LINE_STYLES } = await load('src/ui/preview.ts');
+const { Preview, classifyLines, segmentLine, queryTerms, imageEmbed, richBlocks, excalidrawExports, visibleLines, embeddedIn, createSettle, MAX_LINE_CHARS, MAX_LINE_STYLES } = await load('src/ui/preview.ts');
 
 test('matches only: each match line with one line of context, bounds respected', () => {
 	assert.deepEqual(visibleLines([2, 7], 10), [false, true, true, true, false, false, true, true, true, false]);
@@ -242,4 +242,96 @@ test('settle: only the last scheduled job runs, after the delay; cancel drops it
 	s.cancel();
 	assert.equal(timers.size, 0);
 	assert.deepEqual(ran, ['b']);
+});
+
+function fakeNode(tag = 'div', cls = '', text = '') {
+	const listeners = new Map();
+	const el = {
+		tag,
+		classes: new Set(cls ? cls.split(/\s+/) : []),
+		text,
+		attrs: {},
+		children: [],
+		scrollTop: 0,
+		empty() { el.children = []; el.text = ''; },
+		addClass(c) { el.classes.add(c); },
+		removeClass(c) { el.classes.delete(c); },
+		toggleClass(c, on) { on ? el.classes.add(c) : el.classes.delete(c); },
+		setText(t) { el.text = t; },
+		setAttr(k, v) { el.attrs[k] = v; },
+		appendText(t) { el.text += t; },
+		appendChild(c) { el.children.push(...(c.tag === '#fragment' ? c.children : [c])); return c; },
+		createDiv(o = {}) { return el.createEl('div', o); },
+		createSpan(o = {}) { return el.createEl('span', o); },
+		createEl(t, o = {}) {
+			const c = fakeNode(t, o.cls ?? '', o.text ?? '');
+			if (o.attr) Object.assign(c.attrs, o.attr);
+			el.children.push(c);
+			return c;
+		},
+		addEventListener(ev, fn) { (listeners.get(ev) ?? listeners.set(ev, []).get(ev)).push(fn); },
+		click() { for (const fn of listeners.get('click') ?? []) fn(); },
+		scrollIntoView() {},
+		querySelectorAll(sel) {
+			const out = [];
+			const walk = (n) => {
+				for (const ch of n.children) {
+					if (ch.tag === sel || ch.classes.has(sel.replace(/^\./, ''))) out.push(ch);
+					walk(ch);
+				}
+			};
+			walk(el);
+			return out;
+		},
+	};
+	return el;
+}
+
+test('image embeds panel renders outside the scrollable preview and collapses for regular notes', async () => {
+	const prevCreateFragment = globalThis.createFragment;
+	const prevWindow = globalThis.window;
+	globalThis.createFragment = () => fakeNode('#fragment');
+	globalThis.window = { setTimeout: () => 1, clearTimeout: () => {} };
+	try {
+		const previewEl = fakeNode('div', 'ff10k-preview');
+		const embedsEl = fakeNode('div', 'ff10k-embeds is-collapsed');
+		const p = new Preview(previewEl, null, null, embedsEl);
+		const opened = [];
+		const links = { 'Assets/shot.png': ['Notes/Claude.md', 'Notes/Pricing.md'], 'Assets/orphan.png': [] };
+		p.embeds = (path) => links[path] ?? [];
+		p.onOpenNote = (path) => opened.push(path);
+
+		const longOcr = Array.from({ length: 80 }, (_, i) => `line ${i} claude instant`).join('\n');
+		const engine = {
+			docText: async (path) => (path.endsWith('.png') ? longOcr : '# Regular note\nhello'),
+		};
+		const hit = (path) => ({ path, title: path, titleNorm: path, tier: 3, score: 10, badge: 'Body', titleRanges: [], heading: null, excerpt: null, line: null, isGhost: false, ghostRefs: 0, similarCount: 0, expanded: false, fuzzy: false });
+
+		await p.show(engine, hit('Assets/shot.png'), ['claude']);
+		assert.equal(previewEl.querySelectorAll('.ff10k-embeds').length, 0);
+		assert.ok(!embedsEl.classes.has('is-collapsed'));
+		assert.equal(embedsEl.querySelectorAll('.ff10k-embeds-label')[0]?.text, 'Embedded in:');
+		const rows = embedsEl.querySelectorAll('.ff10k-embeds-row');
+		assert.deepEqual(rows.map((r) => r.text), ['Notes/Claude', 'Notes/Pricing']);
+		rows[1].click();
+		assert.deepEqual(opened, ['Notes/Pricing.md']);
+
+		await p.show(engine, hit('Assets/orphan.png'), ['claude']);
+		assert.ok(!embedsEl.classes.has('is-collapsed'));
+		assert.equal(embedsEl.querySelectorAll('.ff10k-embeds-label')[0]?.text, 'Not embedded in any note');
+		assert.equal(embedsEl.querySelectorAll('.ff10k-embeds-list').length, 0);
+
+		await p.show(engine, hit('Notes/Claude.md'), ['claude']);
+		assert.ok(embedsEl.classes.has('is-collapsed'));
+		assert.equal(embedsEl.children.length, 0);
+
+		await p.show(engine, hit('Assets/shot.png'), ['claude']);
+		assert.ok(!embedsEl.classes.has('is-collapsed'));
+		p.clear();
+		assert.ok(embedsEl.classes.has('is-collapsed'));
+		assert.equal(embedsEl.children.length, 0);
+	} finally {
+		globalThis.createFragment = prevCreateFragment;
+		globalThis.window = prevWindow;
+	}
 });

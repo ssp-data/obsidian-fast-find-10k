@@ -166,6 +166,7 @@
 	color: var(--text-normal);
 }
 
+.ff10k-embeds.is-collapsed,
 .ff10k-similar.is-collapsed {
 	display: none;
 }
@@ -553,17 +554,31 @@
 	font-style: italic;
 }
 
-/* Image / PDF preview: the notes that embed the file, under its recognised text */
+/* Image / PDF preview: the notes that embed the file, pinned below the scrolling preview so long
+   OCR / PDF text never pushes them out of sight (and above the similar panel when it is on). */
 .ff10k-embeds {
-	margin-top: var(--size-4-3);
-	padding-top: var(--size-4-2);
-	border-top: 1px solid var(--background-modifier-border);
+	flex: 0 0 auto;
+	max-height: 25%;
+	display: flex;
+	flex-direction: column;
+	padding: var(--size-4-2) var(--size-4-3);
+	border-bottom: 1px solid var(--background-modifier-border);
+	font-size: var(--ff10k-fs-small);
+	line-height: 1.5;
+	color: var(--text-normal);
+	background: var(--background-primary);
 }
 
 .ff10k-embeds-label {
+	flex: 0 0 auto;
 	font-size: var(--ff10k-fs-smaller);
 	color: var(--ff10k-faint);
-	margin-bottom: var(--size-4-1);
+}
+
+.ff10k-embeds-list {
+	min-height: 0;
+	overflow-y: auto;
+	margin-top: var(--size-4-1);
 }
 
 .ff10k-embeds-row {
@@ -766,7 +781,8 @@ input.ff10k-invalid {
 }
 
 /* create guard on mobile: the "Already have?" list takes the preview's place */
-.ff10k-mobile.ff10k-guard .ff10k-preview {
+.ff10k-mobile.ff10k-guard .ff10k-preview,
+.ff10k-mobile.ff10k-guard .ff10k-embeds {
 	display: none;
 }
 

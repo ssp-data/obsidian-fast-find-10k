@@ -177,7 +177,7 @@ export class ExtractService {
 		private readonly engine: ExtractEngine,
 		private readonly deps: ExtractDeps = defaultDeps(app, false),
 	) {
-		this.dir = plugin.manifest.dir ?? '.obsidian/plugins/fast-find';
+		this.dir = plugin.manifest.dir ?? `${app.vault.configDir}/plugins/fast-find`;
 		this.store = new ExtractedStore(app.vault.adapter, `${this.dir}/extracted-text.json`);
 	}
 

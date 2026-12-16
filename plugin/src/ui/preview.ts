@@ -311,6 +311,7 @@ export type EmbedsFn = (path: string) => string[];
 
 export class Preview {
 	private readonly el: HTMLElement;
+	private readonly embedsEl: HTMLElement | null;
 	private readonly texts = new Map<string, string | null>();
 	private readonly resolveImage: ImageResolver | null;
 	private readonly renderMarkdown: MarkdownRenderFn | null;
@@ -329,8 +330,14 @@ export class Preview {
 	embeds: EmbedsFn | null = null;
 	onOpenNote: ((path: string) => void) | null = null;
 
-	constructor(el: HTMLElement, resolveImage: ImageResolver | null = null, renderMarkdown: MarkdownRenderFn | null = null) {
+	constructor(
+		el: HTMLElement,
+		resolveImage: ImageResolver | null = null,
+		renderMarkdown: MarkdownRenderFn | null = null,
+		embedsEl: HTMLElement | null = null,
+	) {
 		this.el = el;
+		this.embedsEl = embedsEl;
 		this.resolveImage = resolveImage;
 		this.renderMarkdown = renderMarkdown;
 	}
@@ -357,6 +364,7 @@ export class Preview {
 		this.token++;
 		this.settle.cancel();
 		this.el.empty();
+		this.clearEmbeds();
 		this.marks = [];
 		this.current = -1;
 		this.headEl = null;
@@ -404,6 +412,7 @@ export class Preview {
 
 	private render(text: string | null, hit: Hit, terms: string[]): void {
 		this.el.empty();
+		this.clearEmbeds();
 		this.marks = [];
 		this.current = -1;
 		this.headEl = null;
@@ -538,15 +547,25 @@ export class Preview {
 		}
 	}
 
+	private clearEmbeds(): void {
+		if (!this.embedsEl) return;
+		this.embedsEl.empty();
+		this.embedsEl.addClass('is-collapsed');
+	}
+
 	/** "Embedded in:" with each note that embeds `path` as a clickable row ("not embedded in any
-	 * note" when none does). */
+	 * note" when none does). Lives outside the scroll container when `embedsEl` is given so long
+	 * OCR / PDF text never pushes it out of sight. */
 	private renderEmbeds(parent: DocumentFragment, path: string): void {
 		if (!this.embeds) return;
 		const notes = this.embeds(path);
-		const box = parent.createDiv({ cls: 'ff10k-embeds' });
+		const box = this.embedsEl ?? parent.createDiv({ cls: 'ff10k-embeds' });
+		if (this.embedsEl) box.removeClass('is-collapsed');
 		box.createDiv({ cls: 'ff10k-embeds-label', text: notes.length ? 'Embedded in:' : 'Not embedded in any note' });
+		if (notes.length === 0) return;
+		const list = box.createDiv({ cls: 'ff10k-embeds-list' });
 		for (const note of notes) {
-			const row = box.createDiv({ cls: 'ff10k-embeds-row', text: note.replace(/\.md$/i, ''), attr: { title: note } });
+			const row = list.createDiv({ cls: 'ff10k-embeds-row', text: note.replace(/\.md$/i, ''), attr: { title: note } });
 			row.addEventListener('click', () => this.onOpenNote?.(note));
 		}
 	}

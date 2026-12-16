@@ -10,7 +10,7 @@ export interface OcrWord {
 
 const LETTER = /\p{L}/gu;
 const DIGIT = /\p{Nd}/gu;
-const NUMBER = /^[\p{Nd}][\p{Nd}.,:/\-]*$/u;
+const NUMBER = /^[\p{Nd}][\p{Nd}.,:/-]*$/u;
 
 function keep(text: string, conf: number, minConf: number): boolean {
 	if (conf < minConf) return false;
