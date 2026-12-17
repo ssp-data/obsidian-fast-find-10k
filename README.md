@@ -1,6 +1,6 @@
 # Fast Find 10K
 
-A fast note finder for large vaults (10k+ notes). A Rust search engine compiled to WebAssembly runs in a worker and powers instant fuzzy, field-weighted, frecency-ranked search with optional semantic "similar notes".
+A fast note finder for large vaults (10k+ notes). A Rust search engine compiled to WebAssembly runs in a worker and powers instant fuzzy, field-weighted, frequency-ranked search with optional semantic "similar notes".
 
 I've built my dream search for Obsidian based on fzf/Telescope from Neovim for preview style and fuzzy search, Omnisearch for smarter search, and Smart Connections for similar notes, all based on Rust WASM to be super fast. This is how it looks:
 ![Fast Find 10K: `kafka` on the test vault (Asia Neon). Exact title first, the typo-tolerant rows marked `fuzzy`, a ghost link, a heading hit, content rows, `N similar` pills, the note preview with its 21 matches and the similar-notes panel](docs/images/find-fast-preview.webp)
