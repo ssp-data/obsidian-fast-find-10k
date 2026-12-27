@@ -130,6 +130,12 @@ the indexer, worker, cache or bridge change).
   matches pills, ✕ close, swipe-left closes), preview on and key hints hidden by default, two-tap
   open when the preview is on, safe-area insets. Footer elements are null there: never touch one
   without `?.` (a throw in the results path silently left the preview empty on mobile).
+- Typing replaces a prefilled query (resume last, editor selection): `ui/prefill.ts`, not only
+  `select()`. Obsidian 1.16 on Android loses the selection after focus (owner report 2026-12-27; no
+  1.16.2 JS does it, native keyboard layer suspected). Lost while opening → selected again; lost later
+  → selected right before the insert. Never rewrite the value during a composition except as the last
+  resort (`xxy`). A tap in the field or a cursor key ends it. Test with `dev:cdp` key and
+  `Input.imeSetComposition` events; `execCommand` fires no `beforeinput`.
 - Preview is plain text (speed): image embeds as `<img>`, mermaid fences rendered 250 ms after the
   selection settles, Excalidraw PNG/SVG export shown if present. Nothing else is rendered.
   Title and preview highlights fold the display text like the engine (`ui/fold.ts`: NFKC, lower,

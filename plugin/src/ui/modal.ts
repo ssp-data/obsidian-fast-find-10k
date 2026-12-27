@@ -13,6 +13,7 @@ import { fontScaleFactor } from '../settings';
 import type { SmartConnectionsBridge } from '../smart-connections-bridge';
 import { applyContrast } from './contrast';
 import { embeddedIn, Preview, queryTerms } from './preview';
+import { replaceOnType } from './prefill';
 import { renderHelp } from './help';
 import { NamePromptModal } from './name-prompt';
 import { renderRow, renderTierLabel } from './results';
@@ -236,6 +237,8 @@ export class FastFindModal extends Modal {
 	private openAllHint: HTMLElement | null = null;
 	/** Query to prefill instead of the editor selection ("Search (resume last)"); null or '' = none. */
 	private readonly resume: string | null;
+	/** Ends the "typing replaces the prefilled query" guard. */
+	private stopReplaceOnType: (() => void) | null = null;
 
 	/** `resume`: prefill this query and show the preview whatever the setting says. */
 	constructor(app: App, plugin: FastFindPlugin, mode: Mode, resume: string | null = null) {
@@ -378,6 +381,7 @@ export class FastFindModal extends Modal {
 
 		const selection = this.app.workspace.activeEditor?.editor?.getSelection().trim() ?? '';
 		this.inputEl.value = startState(this.resume, this.state.previewOpen, selection).query;
+		this.stopReplaceOnType = replaceOnType(this.inputEl); // before the listener below
 		this.inputEl.addEventListener('input', () => {
 			this.leaveSimilar(); // typing ends the create guard
 			this.search();
@@ -405,6 +409,8 @@ export class FastFindModal extends Modal {
 		this.plugin.extract?.pauseForSearch(false);
 		this.renderComponent.unload();
 		this.closed = true;
+		this.stopReplaceOnType?.();
+		this.stopReplaceOnType = null;
 		this.plugin.rememberQuery(this.inputEl.value);
 		window.cancelAnimationFrame(this.paintFrame);
 		this.hideHelp();
