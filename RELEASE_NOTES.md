@@ -1,13 +1,11 @@
 ## What has changed?
 
-A small fix release for image and PDF results. When the recognised text of an image or PDF is long, the list of notes that embed the file now stays visible under the preview instead of disappearing below the text. Search and ranking are unchanged.
+A small fix release for Android phones and tablets on Obsidian 1.16. When the search opens with text already filled in, typing replaces that text again instead of being added to the end of it. Search results and ranking are unchanged.
 
 **Highlights**
 
-- **"Embedded in" stays in view.** For `image` and `pdf` rows, the preview now shows the picture and the extracted text in a scrolling area, with "Embedded in" pinned below it (and above the similar notes panel when that is on). Each note in the list still opens with a click, and a long list scrolls on its own. No settings were added.
+- **Type straight away after reopening a search.** "Search (resume last)" brings back your previous query, and the first letter you type starts a new one. To edit the previous query instead, tap in the search field or move the cursor with an arrow key, `Home` or `End` before typing. The same applies when the search opens with text selected in the editor. No settings were added.
 
 **Fixes**
 
-- **Embedding notes hidden by long OCR text.** With a screenshot or PDF that produced a lot of text, "Embedded in" sat at the very end of the preview and you had to scroll through all of the text to find it. It is now pinned outside the scrolling text, so it is visible as soon as the row is selected.
-
-See [Image and PDF text](README.md#image-and-pdf-text) in the README for how to turn on text search in images and PDFs.
+- **New text appended to the old query on Android.** Since Obsidian 1.16, the prefilled text lost its selection once the keyboard appeared, so typing `invoice` after a search for `budget` gave `budgetinvoice`. The old query is now replaced, as it was before 1.16.
